@@ -1,0 +1,25 @@
+# MonsterMate. Settings come from .env, which install.sh writes.
+services:
+  monstermate:
+    container_name: monstermate
+    build: .
+    image: monstermate:local
+    restart: unless-stopped
+    # Host networking: the app reaches the printer, the camera and other apps on
+    # this machine exactly as the machine itself does.
+    network_mode: host
+    # Your own user, so you can open and move the time lapses without sudo.
+    user: "${PUID:-1000}:${PGID:-1000}"
+    env_file: .env
+    environment:
+      DATA_DIR: /data
+      PYTHONUNBUFFERED: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      - ./data:/data
+      - /etc/localtime:/etc/localtime:ro      # so folder names use your own time
+    init: true                                # cleans up after ffmpeg
+    cpus: 1.5
+    mem_limit: 700m
+    logging:
+      options: { max-size: "5m", max-file: "2" }

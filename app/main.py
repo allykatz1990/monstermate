@@ -1,0 +1,184 @@
+"""
+main.py: the web server (FastAPI). Serves the page, the camera relay and a small
+JSON API.
+
+  GET  /                                   the page
+  GET  /cam/{printer}/stream               live camera for any number of viewers
+  GET  /cam/{printer}/still.jpg            one picture
+  GET  /api/state                          every printer, as last seen (never asks the printer)
+  GET  /api/lapses                         finished and running time lapses
+  GET  /api/lapses/{printer}/{id}/video    the video   (?download=1 to save it)
+  GET  /api/lapses/{printer}/{id}/last.jpg its newest still
+  POST /api/lapses/{printer}/{id}/remake   make the video again from the stills
+  GET  /api/settings, POST /api/settings   printers and add-ons
+
+It is meant for a home network. There is no login, so don't put it on the internet.
+"""
+import contextlib
+import pathlib
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+
+from . import config, timelapse
+from .camera import BOUNDARY
+from .watcher import Watchers
+
+VERSION = "0.1.0"
+STATIC = pathlib.Path(__file__).parent / "static"
+watchers = Watchers()
+
+
+@contextlib.asynccontextmanager
+async def _lifespan(_app):
+    await watchers.reload()
+    yield
+    await watchers.close()
+
+
+app = FastAPI(title="MonsterMate", version=VERSION, docs_url=None, redoc_url=None, lifespan=_lifespan)
+
+
+@app.middleware("http")
+async def only_our_page_may_change_things(request: Request, call_next):
+    """
+    Other web sites you visit could try to send commands to this address from
+    your own browser. They can't add this header without permission, which is
+    never given, so anything that changes something has to carry it.
+    """
+    if request.method not in ("GET", "HEAD") and request.headers.get("x-monstermate") != "1":
+        return JSONResponse({"detail": "Missing X-MonsterMate header"}, status_code=403)
+    return await call_next(request)
+
+
+def _watch(printer_id: str):
+    w = watchers.all.get(printer_id)
+    if not w:
+        raise HTTPException(404, "No such printer")
+    return w
+
+
+@app.get("/api/health")
+def health():
+    return {"ok": True, "version": VERSION}
+
+
+# --- camera ---------------------------------------------------------------------
+
+@app.get("/cam/{printer_id}/stream")
+async def stream(printer_id: str):
+    relay = _watch(printer_id).relay
+    if not relay.stream_url:
+        raise HTTPException(404, "No camera is set for this printer")
+    pic = await relay.first()
+    if pic is None:                        # a clear error lets FDM Monster show "unavailable"
+        raise HTTPException(503, relay.error or "The camera isn't answering")
+    return StreamingResponse(relay.watch(pic), headers={"Cache-Control": "no-store"},
+                             media_type=f"multipart/x-mixed-replace;boundary={BOUNDARY}")
+
+
+@app.get("/cam/{printer_id}/still.jpg")
+async def still(printer_id: str):
+    try:
+        pic = await _watch(printer_id).relay.still()
+    except RuntimeError as e:
+        raise HTTPException(503, str(e))
+    return Response(pic, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+# --- printers ---------------------------------------------------------------------
+
+@app.get("/api/state")
+def state():
+    return {"version": VERSION, "printers": [
+        {"id": w.cfg["id"], "name": w.cfg["name"], "camera": w.has_camera, "timelapse": w.cfg["timelapse"],
+         "checked": w.checked, "recording": w.recorder.live(), **w.status}
+        for w in watchers.all.values()]}
+
+
+# --- time lapses --------------------------------------------------------------------
+
+def _lapse(printer_id: str, lapse_id: str) -> pathlib.Path:
+    folder = timelapse.find(printer_id, lapse_id)
+    if not folder:
+        raise HTTPException(404, "No such time lapse")
+    return folder
+
+
+@app.get("/api/lapses")
+def lapses():
+    return timelapse.listing()
+
+
+@app.get("/api/lapses/{printer_id}/{lapse_id}/video")
+def video(printer_id: str, lapse_id: str, download: int = 0):
+    folder = _lapse(printer_id, lapse_id)
+    name = (timelapse._read(folder) or {}).get("video")
+    if not name or not (folder / name).is_file():
+        raise HTTPException(404, "This one has no video yet")
+    return FileResponse(folder / name, media_type="video/mp4", filename=name if download else None)
+
+
+@app.get("/api/lapses/{printer_id}/{lapse_id}/last.jpg")
+def last_still(printer_id: str, lapse_id: str):
+    frames = sorted((_lapse(printer_id, lapse_id) / "frames").glob("f*.jpg"))
+    if not frames:
+        raise HTTPException(404, "No stills yet")
+    return FileResponse(frames[-1], media_type="image/jpeg", headers={"Cache-Control": "no-cache"})
+
+
+@app.post("/api/lapses/{printer_id}/{lapse_id}/remake")
+def remake(printer_id: str, lapse_id: str):
+    folder = _lapse(printer_id, lapse_id)
+    meta = timelapse._read(folder)
+    if not meta or meta["status"] == "recording":
+        raise HTTPException(400, "This print is still being recorded")
+    if meta["video_state"] in ("waiting", "making"):
+        raise HTTPException(400, "Its video is already on the way")
+    if meta["frames"] < timelapse.MIN_FRAMES:
+        raise HTTPException(400, f"Only {meta['frames']} stills, too few for a video")
+    meta["video_state"] = "waiting"
+    timelapse._save(folder, meta)
+    watchers.videos.add(folder)
+    return {"ok": True}
+
+
+# --- settings -----------------------------------------------------------------------
+
+HIDDEN = "(saved)"        # shown in place of a stored key; sending it back keeps the key
+
+
+@app.get("/api/settings")
+def get_settings():
+    cfg = config.load()
+    return {**cfg, "fdmm_key": HIDDEN if cfg["fdmm_key"] else "",
+            "printers": [{**p, "api_key": HIDDEN if p["api_key"] else ""} for p in cfg["printers"]]}
+
+
+@app.post("/api/settings")
+async def post_settings(request: Request):
+    body = await request.json()
+    old = config.load()
+    keys = {p["id"]: p["api_key"] for p in old["printers"]}
+    try:
+        for p in body.get("printers") or []:
+            if p.get("api_key") == HIDDEN:
+                p["api_key"] = keys.get(p.get("id"), "")
+        if body.get("fdmm_key") == HIDDEN:
+            body["fdmm_key"] = old["fdmm_key"]
+        config.save(body)
+    except (ValueError, AttributeError, TypeError) as e:
+        raise HTTPException(400, str(e))
+    await watchers.reload()
+    return get_settings()
+
+
+# --- the page -------------------------------------------------------------------------
+
+@app.get("/")
+def index():
+    return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
+
+
+app.mount("/static", StaticFiles(directory=STATIC), name="static")
