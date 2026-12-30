@@ -9,7 +9,7 @@ import asyncio
 import time
 import traceback
 
-from . import config
+from . import addons, config
 from .camera import Relay
 from .moonraker import BUSY, Printer
 from .timelapse import Recorder, VideoQueue
@@ -25,14 +25,32 @@ class Watch:
         self.recorder = Recorder(cfg["id"], self.relay, videos)
         self.status = {"online": False, "state": "starting"}
         self.checked = 0.0
+        self.ace: dict | None = None        # the last look at the filament changer
+        self.ace_drop: dict | None = None   # when it stopped answering, kept until the next print
+        self._ace_at = 0.0
+        self.sending = asyncio.Lock()       # one send at a time (sender.py)
+        self.hold_until = 0.0               # no new start before this moment (sender.py)
         self.task: asyncio.Task | None = None
+        self._recording: asyncio.Task | None = None
 
     async def run(self):
         while True:
             try:
-                self.status = await self.printer.status()
+                ask_ace = time.time() - self._ace_at >= config.POLL_ACE
+                before = self.status
+                status = await self.printer.status(ace=ask_ace)
                 self.checked = time.time()
-                await self.recorder.on_status(self.status, self.cfg["timelapse"] and self.has_camera)
+                if ask_ace and status["online"]:
+                    self._ace_at = self.checked
+                    self._on_ace(status.pop("ace"), status)
+                self.status = status
+                if status["state"] == "printing" and before["state"] not in ("printing", "paused", "offline", "starting"):
+                    self.ace_drop = self.ace_drop if self.ace and not self.ace["connected"] else None
+                # The time lapse runs beside this loop: a camera that hangs must not hold
+                # up the printer's state or the ACE warning. While a still is being
+                # taken this state is skipped; the next one is a few seconds away.
+                if self._recording is None or self._recording.done():
+                    self._recording = asyncio.create_task(self._record(self.status))
             except Exception:       # noqa: BLE001 - a bug here must never end the loop mid-print
                 traceback.print_exc()
             if not self.status["online"]:
@@ -41,14 +59,37 @@ class Watch:
             else:
                 await asyncio.sleep(config.POLL_PRINTING if self.status["state"] in BUSY else config.POLL_IDLE)
 
+    async def _record(self, status: dict):
+        try:
+            await self.recorder.on_status(status, self.cfg["timelapse"] and self.has_camera)
+        except Exception:           # noqa: BLE001 - logged, and the next status is a new chance
+            traceback.print_exc()
+
+    def _on_ace(self, new: dict | None, status: dict):
+        """
+        Keep the slots, and notice the ACE dropping out. Rinkhals then reports it
+        as disabled, with every slot empty. The slots from before are kept, so the
+        page can still say what should be in them.
+        """
+        old = self.ace
+        if new and not new["connected"] and old:
+            new["gates"] = old["gates"]
+            if old["connected"]:
+                self.ace_drop = {"at": time.time(), "back": None, "layer": status.get("layer"),
+                                 "printing": status["state"] in BUSY}
+        if new and new["connected"] and self.ace_drop and not self.ace_drop["back"]:
+            self.ace_drop["back"] = time.time()
+        self.ace = new
+
     @property
     def has_camera(self) -> bool:
         return bool(self.cfg["stream_url"] or self.cfg["snapshot_url"])
 
     async def close(self):
-        if self.task:
-            self.task.cancel()
-            await asyncio.gather(self.task, return_exceptions=True)
+        for t in (self.task, self._recording):
+            if t:
+                t.cancel()
+                await asyncio.gather(t, return_exceptions=True)
         await self.relay.close()
         await self.printer.close()
 
@@ -59,12 +100,24 @@ class Watchers:
     def __init__(self):
         self.videos = VideoQueue()
         self.all: dict[str, Watch] = {}
+        self.slicer = addons.PiSlicer("")
+        self.spoolman = addons.Spoolman("")
         self._video_task: asyncio.Task | None = None
 
     async def reload(self):
         if self._video_task is None:
             self._video_task = asyncio.create_task(self.videos.run())
-        wanted = {p["id"]: p for p in config.load()["printers"]}
+        cfg = config.load()
+        if not cfg["looked_around"]:        # once: find Pi Slicer and Spoolman on this machine
+            found = await addons.look_around()
+            cfg = config.save({**cfg, **{k: v for k, v in found.items() if not cfg[k]}, "looked_around": True})
+        if (self.slicer.url, self.slicer.password) != (cfg["pislicer_url"], cfg["pislicer_password"]):
+            await self.slicer.close()
+            self.slicer = addons.PiSlicer(cfg["pislicer_url"], cfg["pislicer_password"])
+        if self.spoolman.url != cfg["spoolman_url"]:
+            await self.spoolman.close()
+            self.spoolman = addons.Spoolman(cfg["spoolman_url"])
+        wanted = {p["id"]: p for p in cfg["printers"]}
         for pid in list(self.all):
             if wanted.get(pid) != self.all[pid].cfg:           # removed or changed
                 await self.all.pop(pid).close()
@@ -77,6 +130,8 @@ class Watchers:
         for w in self.all.values():
             await w.close()
         self.all.clear()
+        await self.slicer.close()
+        await self.spoolman.close()
         if self._video_task:
             self._video_task.cancel()
             await asyncio.gather(self._video_task, return_exceptions=True)

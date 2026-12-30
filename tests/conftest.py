@@ -9,7 +9,10 @@ import httpx
 import pytest
 
 ROOT = pathlib.Path(__file__).parent.parent
-PRN, CAM, APP = 17125, 18080, 18095
+# Each kind of test has its own ports, so the files can run side by side:
+#   pytest tests/test_timelapse.py & pytest tests/test_send.py
+_shift = int(os.getenv("TEST_PORTS", "0"))
+PRN, CAM, APP, ADD, PRN2 = (p + _shift for p in (17125, 18080, 18095, 18190, 17126))
 OK = {"X-MonsterMate": "1"}
 
 
@@ -35,13 +38,13 @@ class Rig:
     def spawn(self, name, *cmd, **env):
         self.procs[name] = subprocess.Popen([sys.executable, *cmd], cwd=ROOT, env={**os.environ, **env})
 
-    def start_app(self):
+    def start_app(self, **env):
         self.spawn("app", "-m", "uvicorn", "app.main:app", "--port", str(APP), "--log-level", "warning",
                    DATA_DIR=str(self.data), PRINTER_NAME="Kobra S1", PRINTER_URL=f"http://127.0.0.1:{PRN}",
                    CAMERA_STREAM_URL=f"http://127.0.0.1:{CAM}", CAMERA_SNAPSHOT_URL=f"http://127.0.0.1:{CAM + 1}",
                    POLL_PRINTING="0.2", POLL_IDLE="0.2", POLL_OFFLINE="0.3", TIMELAPSE_MAX_GAP="4",
                    TIMELAPSE_NO_LAYER_WAIT="2", TIMELAPSE_NO_LAYER_INTERVAL="0.5", TIMELAPSE_MIN_FREE_GB="0.1",
-                   TIMELAPSE_HEIGHT="360")
+                   TIMELAPSE_HEIGHT="360", POLL_ACE="0.2", **env)
         wait_for(lambda: self.app.get("/api/health").json()["ok"], what="the app")
 
     def stop(self, name, hard=False):
@@ -82,6 +85,28 @@ def rig(tmp_path):
     wait_for(lambda: r.prn.get("/server/info").is_success, what="the pretend printer")
     wait_for(lambda: httpx.get(f"http://127.0.0.1:{CAM + 1}", trust_env=False, timeout=5).is_success, what="the pretend camera")
     r.start_app()
+    yield r
+    for name in list(r.procs):
+        r.stop(name, hard=True)
+
+
+@pytest.fixture
+def send_rig(tmp_path):
+    """Two printers (a Kobra with an ACE and a plain Klipper one), Pi Slicer and Spoolman. No camera."""
+    r = Rig(tmp_path)
+    r.spawn("printer", "tests/fake_moonraker.py", str(PRN))
+    r.spawn("klipper", "tests/fake_moonraker.py", str(PRN2), "--no-ace")
+    r.spawn("addons", "tests/fake_addons.py", str(ADD), f"http://127.0.0.1:{PRN}")
+    r.klipper = httpx.Client(base_url=f"http://127.0.0.1:{PRN2}", timeout=5, trust_env=False)
+    r.add = httpx.Client(base_url=f"http://127.0.0.1:{ADD}", timeout=5, trust_env=False)
+    for c, path in ((r.prn, "/server/info"), (r.klipper, "/server/info"), (r.add, "/api/v1/spool")):
+        wait_for(lambda: c.get(path).is_success, what="the pretend devices")
+    r.start_app(PISLICER_URL=f"http://127.0.0.1:{ADD}", SPOOLMAN_URL=f"http://127.0.0.1:{ADD}")
+    s = r.app.get("/api/settings").json()
+    s["pislicer_password"] = "secret"
+    s["printers"].append({"name": "Big one", "url": f"http://127.0.0.1:{PRN2}", "accepts": ""})
+    r.app.post("/api/settings", json=s).raise_for_status()
+    wait_for(lambda: all(p["online"] for p in r.app.get("/api/state").json()["printers"]) and r.printer()["ace"], what="both printers")
     yield r
     for name in list(r.procs):
         r.stop(name, hard=True)

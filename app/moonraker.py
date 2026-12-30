@@ -12,6 +12,9 @@ import httpx
 # the layer number from virtual_sdcard into print_stats.info only then
 # (kobra.py, patch_status).
 OBJECTS = "webhooks&print_stats&virtual_sdcard"
+# The filament changer: Happy Hare's names, which Rinkhals uses for the ACE.
+# A printer without one simply leaves them out of its answer.
+ACE_OBJECTS = "&mmu&mmu_machine"
 BUSY = ("printing", "paused")
 
 
@@ -28,17 +31,30 @@ class Printer:
     async def close(self):
         await self.http.aclose()
 
-    async def status(self) -> dict:
+    async def status(self, ace: bool = False) -> dict:
         """
         The printer's state in plain fields. Never raises: a printer that
-        doesn't answer comes back as {"online": False}.
+        doesn't answer comes back as {"online": False}. With ace=True the same
+        single request also brings the filament changer, under "ace".
         """
         try:
-            r = await self.http.get(f"/printer/objects/query?{OBJECTS}")
+            r = await self.http.get(f"/printer/objects/query?{OBJECTS}{ACE_OBJECTS if ace else ''}")
             r.raise_for_status()
-            return parse(r.json()["result"]["status"])
+            raw = r.json()["result"]["status"]
+            out = parse(raw)
+            if ace:
+                out["ace"] = parse_ace(raw)
+            return out
         except (httpx.HTTPError, KeyError, ValueError, TypeError):
             return {"online": False, "state": "offline"}
+
+    async def upload(self, file, name: str, start: bool) -> bool:
+        """Upload G-code, and start it if asked. True if Moonraker says it started."""
+        r = await self.http.post("/server/files/upload", files={"file": (name, file, "application/octet-stream")},
+                                 data={"root": "gcodes", "print": "true" if start else "false"}, timeout=300)
+        if r.is_error:
+            raise ValueError(f"The printer refused the file ({r.status_code})")
+        return bool(r.json().get("print_started"))
 
 
 def parse(s: dict) -> dict:
@@ -63,3 +79,27 @@ def parse(s: dict) -> dict:
         "layers": int(total) if total else None,
         "message": ps.get("message") or "",
     }
+
+
+def parse_ace(s: dict) -> dict | None:
+    """The slots and the dryer. None if the printer has no filament changer."""
+    m = s.get("mmu") or {}
+    if not m.get("num_gates"):
+        return None
+
+    def at(field, i, default=None):
+        values = m.get(field) or []
+        return values[i] if i < len(values) and values[i] is not None else default
+
+    gates = []
+    for i in range(m["num_gates"]):
+        spool = at("gate_spool_id", i, 0)
+        gates.append({"slot": i + 1, "status": at("gate_status", i, -1),       # 0 empty, 1 or more filled, -1 unknown
+                      "material": at("gate_material", i, "") or "", "color": str(at("gate_color", i, "") or "").lstrip("#")[:6],
+                      "spool_id": spool if isinstance(spool, int) and spool > 0 else None,
+                      "loaded": m.get("gate") == i})
+    unit = (s.get("mmu_machine") or {}).get("unit_0") or {}
+    return {"connected": bool(m.get("enabled")), "gates": gates,
+            "dryer": {"on": unit.get("dryer_status") == "drying", "fault": unit.get("dryer_status") == "heater_err",
+                      "temp": unit.get("dryer_temp"), "target": unit.get("dryer_target_temp"),
+                      "minutes_left": unit.get("dryer_remaining"), "humidity": unit.get("dryer_humidity")} if unit else None}

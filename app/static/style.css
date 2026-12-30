@@ -19,11 +19,18 @@ section:not([hidden]) { display:grid; gap:16px; grid-template-columns:repeat(aut
 .nopic { display:grid; place-items:center; color:var(--dim); text-align:center; padding:16px; }
 .bar { height:6px; background:var(--line); border-radius:3px; overflow:hidden; margin:8px 0; } .bar i { display:block; height:100%; background:var(--go); }
 .note { border-left:3px solid var(--warn); padding:6px 10px; margin:10px 0 0; font-size:14px; }
+.note.bad { border-color:var(--bad); } .note.go { border-color:var(--go); } [hidden] { display:none !important; }
 button.b, a.b { background:var(--line); color:var(--text); border:0; border-radius:8px; padding:10px 14px; font:inherit; font-size:15px; text-decoration:none; display:inline-block; min-height:42px; }
 button.b.main { background:var(--accent); color:#08131d; font-weight:600; } button.b:disabled { opacity:.45; }
 .btns { display:flex; gap:8px; flex-wrap:wrap; margin-top:10px; }
 label { display:block; font-size:14px; color:var(--dim); margin-top:10px; }
 input[type=text], select { width:100%; background:var(--bg); color:var(--text); border:1px solid var(--line); border-radius:8px; padding:10px; font:inherit; margin-top:3px; }
 label.tick { display:flex; gap:8px; align-items:center; color:var(--text); }
+.slots { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:6px; margin-top:10px; }
+.slot { border:1px solid var(--line); border-radius:8px; padding:6px; font-size:12px; overflow-wrap:anywhere; } .slot.on { border-color:var(--accent); }
+.dot { display:inline-block; width:14px; height:14px; border-radius:50%; border:1px solid var(--dim); vertical-align:-2px; }
+.sendbox { border-top:1px solid var(--line); margin-top:12px; } .two { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+input[type=number], input[type=password] { width:100%; background:var(--bg); color:var(--text); border:1px solid var(--line); border-radius:8px; padding:10px; font:inherit; margin-top:3px; }
+input[type=checkbox] { width:20px; height:20px; flex:none; }
 #toast { position:fixed; left:50%; bottom:24px; transform:translateX(-50%); background:#fff; color:#111; padding:10px 16px; border-radius:8px; opacity:0; pointer-events:none; transition:opacity .2s; max-width:90vw; }
 #toast.on { opacity:1; }

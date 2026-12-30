@@ -4,6 +4,9 @@ A small companion for [FDM Monster](https://github.com/fdm-monster/fdm-monster) 
 
 - **Time lapse of every print:** one still per layer, and a video when the print ends. Cancelled and failed prints get one too, and the stills are always kept.
 - **One camera, many viewers:** an ESP32 camera can only feed one viewer at a time. MonsterMate connects to it once and passes the picture on to everyone, FDM Monster included.
+- **What's in the ACE:** each slot's material and color, the Spoolman spool in it and the grams left (tagged with [SpoolTag](https://github.com/allykatz1990/spooltag) or any app that sets the slot's spool). A warning shows when the ACE drops out, with the time and the layer.
+- **Send files from [Pi Slicer](https://github.com/allykatz1990/pislicer) to a free printer:** pick the ACE slot, and level the bed, run flow calibration or dry the filament with it. It never sends to a busy printer, and nothing starts by itself.
+- **Several printers:** any mix of Moonraker printers. The ACE parts only show for a printer that has one.
 - **Gentle on the printer:** one small question every few seconds, no websocket, and never the printer's own webcam. A Kobra S1's processor is easily overloaded, and that has been linked to its ACE dropping out mid-print.
 
 It's a separate app that sits next to FDM Monster, not a fork of it, so FDM Monster can be updated freely.
@@ -67,9 +70,23 @@ The print head isn't parked for the still, so it shows up in a different place e
 
 The waits, video size and speed can be changed in `.env`. See `.env.example`.
 
+## Sending a file
+
+The **Files** tab lists what Pi Slicer has sliced. **Send to a printer** asks the printer for its state, then shows what that printer can do.
+
+- **The printer Pi Slicer is set up for** gets the full screen: ACE slot, leveling, flow calibration and drying. MonsterMate asks Pi Slicer to do these, so there is only one piece of code that talks to the printer's LAN Mode.
+- **Any other printer** gets a plain upload and start. Fill in *Takes files sliced for* in its settings with a part of the slicer's printer name (like `MX Pro`). Files sliced for another printer are refused.
+- **Drying** shares one warm box between all slots, so the limit is the lowest of Pi Slicer's presets for the filaments that are loaded. With PLA in one slot, that's 45°C.
+- Your last choices are remembered for each printer.
+- Only the first ACE's four slots can be picked, because that's what Pi Slicer's start command supports.
+
+Leveling and drying have been used on a real Kobra S1 through Pi Slicer. Flow calibration hasn't been confirmed there yet.
+
+Pi Slicer (port 8090) and Spoolman (port 7912) on the same machine are found on the first start. Otherwise, set their addresses on the **Settings** page.
+
 ## Security
 
-There is no login. Keep it on your home network or a private VPN such as Tailscale, and don't open it to the internet. API keys are stored in `data/config.json`, readable only by your user, and are never sent back to the page.
+There is no login. Keep it on your home network or a private VPN such as Tailscale, and don't open it to the internet. API keys and the Pi Slicer password are stored in `data/config.json`, readable only by your user, and never sent back to the page.
 
 ## How it's put together
 
@@ -81,13 +98,15 @@ Python (FastAPI) and one plain web page, no build step.
 | `app/moonraker.py` | the single request to the printer, and what its answer means |
 | `app/timelapse.py` | when to take a still, resuming after a restart, making the video |
 | `app/camera.py` | the camera relay and single stills |
+| `app/addons.py` | Pi Slicer and Spoolman |
+| `app/sender.py` | the send screen's options, its checks, and sending |
 | `app/config.py` | every setting |
 | `app/main.py` | the web server and its API |
 | `app/static/` | the page |
 
 ### Tests
 
-They run the real app and real ffmpeg against a pretend printer and a pretend camera (`tests/fake_*.py`), so no printer is needed:
+They run the real app and real ffmpeg against a pretend printer, camera, Pi Slicer and Spoolman (`tests/fake_*.py`), so no printer is needed:
 
 ```sh
 pip install -r requirements.txt pytest pillow python-multipart websockets

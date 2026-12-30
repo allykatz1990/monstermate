@@ -38,6 +38,7 @@ def _num(name: str, default: float) -> float:
 POLL_PRINTING = _num("POLL_PRINTING", 5)     # also how closely stills follow a layer change
 POLL_IDLE = _num("POLL_IDLE", 15)
 POLL_OFFLINE = _num("POLL_OFFLINE", 30)      # printer switched off or not answering
+POLL_ACE = _num("POLL_ACE", 30)              # the filament changer, added to one of the requests above
 
 # --- Time lapse ----------------------------------------------------------------
 # Longest wait between stills on one layer. A very slow layer (or a layer number
@@ -88,9 +89,7 @@ def _first_config() -> dict:
         })
     return {"printers": printers,
             "spoolman_url": os.getenv("SPOOLMAN_URL", ""),
-            "pislicer_url": os.getenv("PISLICER_URL", ""),
-            "fdmm_url": os.getenv("FDMM_URL", ""),
-            "fdmm_key": ""}
+            "pislicer_url": os.getenv("PISLICER_URL", "")}
 
 
 def validate(raw: dict) -> dict:
@@ -113,10 +112,14 @@ def validate(raw: dict) -> dict:
             "stream_url": clean_url(p.get("stream_url")),
             "snapshot_url": clean_url(p.get("snapshot_url")),
             "timelapse": bool(p.get("timelapse", True)),
+            # Part of the slicer's printer name, like "Kobra S1". Only files sliced
+            # for a printer with this in its name can be sent here (sender.py).
+            "accepts": str(p.get("accepts") or "").strip()[:60],
         })
-    for k in ("spoolman_url", "pislicer_url", "fdmm_url"):
+    for k in ("spoolman_url", "pislicer_url"):
         out[k] = clean_url(raw.get(k))
-    out["fdmm_key"] = str(raw.get("fdmm_key") or "").strip()
+    out["pislicer_password"] = str(raw.get("pislicer_password") or "")
+    out["looked_around"] = bool(raw.get("looked_around"))      # add-ons were searched for once (addons.py)
     return out
 
 
@@ -124,7 +127,7 @@ def _write(cfg: dict) -> None:
     """Write to a temporary file and swap it in, so a power cut can't leave half a file."""
     tmp = CONFIG_FILE.with_suffix(".tmp")
     tmp.write_text(json.dumps(cfg, indent=2))
-    tmp.chmod(0o600)                             # it can hold API keys
+    tmp.chmod(0o600)                             # it can hold API keys and a password
     tmp.replace(CONFIG_FILE)
 
 

@@ -25,6 +25,9 @@ warn() { printf '  \033[33m!\033[0m %s\n' "$*"; }
 die()  { printf '\n\033[31mSetup stopped:\033[0m %s\n' "$*" >&2; exit 1; }
 # ask "Question" "default": prints the answer. Enter keeps the default.
 ask()  { local r=""; if [[ $YES -eq 0 ]]; then read -r -p "  $1 [${2:-skip}]: " r </dev/tty || true; fi; echo "${r:-${2:-}}"; }
+# tidy "address": drops spaces, quotes, invisible characters and a last slash that
+# pasting can add, and puts http:// in front if it's missing.
+tidy() { local u; u="$(LC_ALL=C tr -cd 'A-Za-z0-9:/._?&=%~@+-' <<<"$1")"; [[ -z $u || $u == *://* ]] || u="http://$u"; echo "${u%/}"; }
 answers() { curl -fsS -m 6 -o /dev/null "$1" 2>/dev/null; }
 
 [[ $EUID -eq 0 ]] || die "run it with sudo:  sudo ./install.sh"
@@ -52,17 +55,17 @@ if [[ ! -f $ENV_FILE ]]; then
   done
   [[ -z $found ]] || ok "Found your printer's address in another app"
   while :; do
-    PRINTER_URL="$(ask "Printer address (Moonraker), like http://192.168.1.20:7125" "$found")"
+    PRINTER_URL="$(tidy "$(ask "Printer address (Moonraker), like http://192.168.1.20:7125" "$found")")"
     [[ -n $PRINTER_URL ]] || { warn "Skipped. Add a printer on the Settings page."; break; }
     answers "${PRINTER_URL%/}/server/info" && { ok "The printer answered"; break; }
     warn "The printer didn't answer. Is it on?"
     [[ $YES -eq 0 && "$(ask "Use this address anyway? y/n" "y")" == n* ]] || break
   done
   PRINTER_NAME="$(ask "Name for this printer" "Kobra S1")"
-  CAMERA_STREAM_URL="$(ask "Camera live address, like http://192.168.1.30:8080" "")"
+  CAMERA_STREAM_URL="$(tidy "$(ask "Camera live address, like http://192.168.1.30:8080" "")")"
   # ESPHome cameras: live on one port, stills on the next.
   guess="$(sed -nE 's#^(https?://[^/:]+):([0-9]+)/?$#\1 \2#p' <<<"$CAMERA_STREAM_URL" | awk 'NF==2{print $1":"$2+1}')"
-  CAMERA_SNAPSHOT_URL="$(ask "Camera still address" "$guess")"
+  CAMERA_SNAPSHOT_URL="$(tidy "$(ask "Camera still address" "$guess")")"
   if [[ -n $CAMERA_SNAPSHOT_URL ]]; then
     answers "$CAMERA_SNAPSHOT_URL" && ok "The camera answered" || warn "The camera didn't answer. You can fix the address on the Settings page."
   fi

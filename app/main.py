@@ -10,22 +10,28 @@ JSON API.
   GET  /api/lapses/{printer}/{id}/video    the video   (?download=1 to save it)
   GET  /api/lapses/{printer}/{id}/last.jpg its newest still
   POST /api/lapses/{printer}/{id}/remake   make the video again from the stills
+  GET  /api/files                          Pi Slicer's finished files
+  GET  /api/files/{job}/preview.png        a file's picture
+  GET  /api/send/{printer}/{job}           what the send screen shows
+  POST /api/send/{printer}/{job}           send it (and start it, if asked)
   GET  /api/settings, POST /api/settings   printers and add-ons
 
 It is meant for a home network. There is no login, so don't put it on the internet.
 """
 import contextlib
 import pathlib
+import re
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import config, timelapse
+from . import config, sender, timelapse
+from .addons import AddonError
 from .camera import BOUNDARY
 from .watcher import Watchers
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 STATIC = pathlib.Path(__file__).parent / "static"
 watchers = Watchers()
 
@@ -89,12 +95,58 @@ async def still(printer_id: str):
 
 # --- printers ---------------------------------------------------------------------
 
+def _ace(w, spools: dict) -> dict | None:
+    if not w.ace:
+        return None
+    return {**w.ace, "drop": w.ace_drop, "gates": [{**g, "spool": spools.get(g["spool_id"])} for g in w.ace["gates"]]}
+
+
 @app.get("/api/state")
-def state():
-    return {"version": VERSION, "printers": [
+async def state():
+    spools = await watchers.spoolman.get()          # asks Spoolman once a minute at most
+    return {"version": VERSION, "files": bool(watchers.slicer.url), "printers": [
         {"id": w.cfg["id"], "name": w.cfg["name"], "camera": w.has_camera, "timelapse": w.cfg["timelapse"],
-         "checked": w.checked, "recording": w.recorder.live(), **w.status}
+         "checked": w.checked, "recording": w.recorder.live(),
+         "ace": _ace(w, spools), **w.status}
         for w in watchers.all.values()]}
+
+
+# --- files from Pi Slicer ------------------------------------------------------------
+
+@app.exception_handler(AddonError)
+async def _addon_error(_request, e: AddonError):
+    return JSONResponse({"detail": str(e)}, status_code=409)
+
+
+def _job_id(job_id: str) -> str:
+    """Only a plain id may become part of an address on Pi Slicer."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", job_id):
+        raise HTTPException(404, "No such file")
+    return job_id
+
+
+@app.get("/api/files")
+async def files():
+    return [{"id": j["id"], "name": j.get("gcode") or j.get("model_name"), "created": j.get("created"), "machine": j.get("machine"),
+             "filament": j.get("filament"), "preview": bool(j.get("preview")), "time": (j.get("stats") or {}).get("time"),
+             "grams": (j.get("stats") or {}).get("grams")}
+            for j in await watchers.slicer.get("/api/jobs") if j.get("status") == "done" and not j.get("test_for")]
+
+
+@app.get("/api/files/{job_id}/preview.png")
+async def preview(job_id: str):
+    return Response(await watchers.slicer.raw(f"/api/jobs/{_job_id(job_id)}/preview.png"), media_type="image/png",
+                    headers={"Cache-Control": "max-age=86400"})
+
+
+@app.get("/api/send/{printer_id}/{job_id}")
+async def send_options(printer_id: str, job_id: str):
+    return await sender.options(_watch(printer_id), watchers.slicer, watchers.spoolman, _job_id(job_id))
+
+
+@app.post("/api/send/{printer_id}/{job_id}")
+async def send(printer_id: str, job_id: str, request: Request):
+    return await sender.send(_watch(printer_id), watchers.slicer, _job_id(job_id), await request.json())
 
 
 # --- time lapses --------------------------------------------------------------------
@@ -152,7 +204,7 @@ HIDDEN = "(saved)"        # shown in place of a stored key; sending it back keep
 @app.get("/api/settings")
 def get_settings():
     cfg = config.load()
-    return {**cfg, "fdmm_key": HIDDEN if cfg["fdmm_key"] else "",
+    return {**cfg, "pislicer_password": HIDDEN if cfg["pislicer_password"] else "",
             "printers": [{**p, "api_key": HIDDEN if p["api_key"] else ""} for p in cfg["printers"]]}
 
 
@@ -165,8 +217,8 @@ async def post_settings(request: Request):
         for p in body.get("printers") or []:
             if p.get("api_key") == HIDDEN:
                 p["api_key"] = keys.get(p.get("id"), "")
-        if body.get("fdmm_key") == HIDDEN:
-            body["fdmm_key"] = old["fdmm_key"]
+        if body.get("pislicer_password") == HIDDEN:
+            body["pislicer_password"] = old["pislicer_password"]
         config.save(body)
     except (ValueError, AttributeError, TypeError) as e:
         raise HTTPException(400, str(e))

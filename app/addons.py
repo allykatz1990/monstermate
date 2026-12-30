@@ -1,0 +1,131 @@
+"""
+addons.py: Pi Slicer and Spoolman, both optional.
+
+Pi Slicer (github.com/allykatz1990/pislicer) already knows how to start a print
+on an Anycubic Kobra from a chosen ACE slot, with leveling, flow calibration and
+drying. Nothing of that is copied here: MonsterMate calls Pi Slicer's own API,
+so there is one piece of code that talks to the printer's LAN Mode, and a fix
+there is a fix here.
+
+Spoolman (github.com/Donkie/Spoolman) knows the spools. SpoolTag and Rinkhals
+tie each ACE slot to a Spoolman spool number, which the printer reports.
+"""
+import time
+
+import httpx
+
+
+class AddonError(Exception):
+    """A problem worth showing as it is."""
+
+
+class PiSlicer:
+    def __init__(self, url: str, password: str = ""):
+        self.url, self.password = url, password
+        # A send can take a while: the printer downloads the whole file first.
+        self.http = httpx.AsyncClient(base_url=url or "http://unset", timeout=httpx.Timeout(20, read=150), trust_env=False)
+        self._materials = (0.0, {})
+
+    async def close(self):
+        await self.http.aclose()
+
+    async def _call(self, method: str, path: str, **kw) -> httpx.Response:
+        if not self.url:
+            raise AddonError("Pi Slicer's address isn't set (Settings)")
+        try:
+            r = await self.http.request(method, path, **kw)
+            if r.status_code == 401:               # it has a password: log in once, then ask again
+                if not self.password:
+                    raise AddonError("Pi Slicer wants its password (Settings)")
+                await self.http.post("/login", data={"password": self.password})      # sets a cookie
+                r = await self.http.request(method, path, **kw)
+                if r.status_code == 401:
+                    raise AddonError("Pi Slicer didn't accept the password (Settings)")
+        except httpx.ReadTimeout:
+            raise AddonError("Pi Slicer took too long to answer. Look at the printer before you try again.")
+        except httpx.HTTPError:
+            raise AddonError("Pi Slicer isn't answering")
+        if r.is_error:
+            try:
+                raise AddonError(str(r.json()["detail"]))
+            except (ValueError, KeyError, TypeError):
+                raise AddonError(f"Pi Slicer answered with an error ({r.status_code})")
+        return r
+
+    async def get(self, path: str):
+        return (await self._call("GET", path)).json()
+
+    async def post(self, path: str, body: dict):
+        return (await self._call("POST", path, json=body)).json()
+
+    async def raw(self, path: str) -> bytes:
+        return (await self._call("GET", path)).content
+
+    async def material(self, filament: str) -> str:
+        """The material of one of Pi Slicer's filament profiles, like PETG. '' if unknown."""
+        when, known = self._materials
+        if filament not in known or time.time() - when > 300:
+            known = {f.get("name"): str(f.get("material") or "").upper()
+                     for f in (await self.get("/api/profiles")).get("filament") or []}
+            self._materials = (time.time(), known)
+        return known.get(filament, "")
+
+    async def download(self, job_id: str, to) -> None:
+        """Save a job's G-code to the open file `to`, in pieces: these can be over 100 MB."""
+        await self._call("GET", f"/api/jobs/{job_id}")           # logs in if needed, and checks it exists
+        try:
+            async with self.http.stream("GET", f"/api/jobs/{job_id}/download") as r:
+                r.raise_for_status()
+                async for piece in r.aiter_bytes(1 << 18):
+                    to.write(piece)
+        except httpx.HTTPError:
+            raise AddonError("Pi Slicer didn't hand over the file")
+
+
+class Spoolman:
+    """Spools by number, asked for at most once a minute."""
+
+    def __init__(self, url: str):
+        self.url = url
+        self.http = httpx.AsyncClient(base_url=url or "http://unset", timeout=4, trust_env=False)
+        self.spools: dict[int, dict] = {}
+        self.error = ""
+        self._asked = 0.0
+
+    async def close(self):
+        await self.http.aclose()
+
+    async def get(self, max_age: float = 60) -> dict[int, dict]:
+        if not self.url or time.time() - self._asked < max_age:
+            return self.spools
+        self._asked = time.time()
+        try:
+            r = await self.http.get("/api/v1/spool", params={"allow_archived": "false"})
+            r.raise_for_status()
+            self.spools = {s["id"]: _spool(s) for s in r.json()}
+            self.error = ""
+        except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
+            self.error = "Spoolman isn't answering"           # the last known spools stay
+        return self.spools
+
+
+def _spool(s: dict) -> dict:
+    f = s.get("filament") or {}
+    left = s.get("remaining_weight")
+    return {"id": s["id"], "name": f.get("name") or "", "vendor": (f.get("vendor") or {}).get("name") or "",
+            "material": f.get("material") or "", "color": (f.get("color_hex") or "").lstrip("#")[:6],
+            "left_g": None if left is None else round(left)}
+
+
+async def look_around() -> dict:
+    """Pi Slicer and Spoolman on this same machine, at their usual ports. Used once, on the first start."""
+    found = {}
+    async with httpx.AsyncClient(timeout=3, trust_env=False) as c:
+        for key, url, path, field in (("pislicer_url", "http://localhost:8090", "/api/health", "ok"),
+                                      ("spoolman_url", "http://localhost:7912", "/api/v1/info", "version")):
+            try:
+                if (await c.get(url + path)).json().get(field):
+                    found[key] = url
+            except (httpx.HTTPError, ValueError, AttributeError):
+                pass
+    return found

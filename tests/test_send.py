@@ -1,0 +1,151 @@
+"""ACE slots, spools and the send screen, against a pretend Kobra S1, Klipper printer, Pi Slicer and Spoolman."""
+import threading
+import time
+
+import httpx
+from conftest import APP, wait_for
+
+URL = "/api/send/kobra-s1/job1"
+GO = {"start": True, "bed_clear": True, "level": True, "flow": False, "slot": 1, "dry": None}
+
+
+def sent(rig):
+    return rig.add.get("/fake/sent").json()
+
+
+def ace(rig):
+    return rig.printer()["ace"]
+
+
+def refused(r, words):
+    assert r.status_code == 409 and words in r.json()["detail"], r.text
+
+
+def test_slots_show_their_spools_and_grams(send_rig):
+    a = ace(send_rig)
+    assert a["connected"] and [g["status"] for g in a["gates"]] == [1, 1, 0, 1]
+    assert a["gates"][1]["spool"]["left_g"] == 87 and a["gates"][1]["spool"]["vendor"] == "Acme" and a["gates"][1]["loaded"]
+    assert a["gates"][3]["spool"] is None and a["gates"][3]["material"] == "PLA" and a["gates"][3]["color"] == "1017B3"
+    assert send_rig.app.get("/api/state").json()["printers"][1]["ace"] is None          # no ACE, nothing shown
+
+
+def test_ace_dropping_out_mid_print_is_reported(send_rig):
+    send_rig.printing(12)
+    wait_for(lambda: send_rig.printer()["layer"] == 12)
+    send_rig.prn.post("/fake/ace_drop")
+    drop = wait_for(lambda: ace(send_rig)["drop"], what="the warning")
+    assert drop["printing"] and drop["layer"] == 12 and drop["back"] is None
+    assert ace(send_rig)["gates"][0]["material"] == "PETG"                              # what was in there is still shown
+    send_rig.prn.post("/fake/ace_back")
+    wait_for(lambda: ace(send_rig)["drop"]["back"], what="the ACE coming back")
+    send_rig.ends("complete")
+    wait_for(lambda: send_rig.printer()["state"] == "complete")
+    send_rig.printing(1)
+    wait_for(lambda: ace(send_rig)["drop"] is None, what="a new print to clear it")
+
+
+def test_the_send_screen_offers_the_right_slot_and_safe_drying(send_rig):
+    files = send_rig.app.get("/api/files").json()
+    assert [f["id"] for f in files] == ["job1"]                                         # not the unfinished one or a test cube
+    assert send_rig.app.get("/api/files/job1/preview.png").content.startswith(b"\x89PNG")
+    o = send_rig.app.get(URL).json()
+    assert o["kobra"] and not o["refused"] and o["slot"] == 1 and o["material"] == "ASA"
+    assert [s["index"] for s in o["slots"]] == [0, 1, 3] and o["slots"][1]["spool"]["left_g"] == 87
+    assert o["dry"]["max"] == 45 and "slot 4" in o["dry"]["why"]                        # PLA+ sits next to the ASA
+    assert o["print_minutes"] == 330
+    send_rig.add.post("/fake/set", json={"slots": {"3": {"empty": True}}})
+    assert send_rig.app.get(URL).json()["dry"]["max"] == 65
+
+
+def test_send_with_leveling_flow_and_drying(send_rig):
+    r = send_rig.app.post(URL, json={**GO, "flow": True, "dry": {"temp": 44, "minutes": 330, "as_print": True}})
+    assert r.status_code == 200, r.text
+    assert "slot 2" in r.json()["message"] and "leveling the bed and flow calibration" in r.json()["message"] and "44°C for 5.5 hours" in r.json()["message"]
+    assert sent(send_rig) == {"sent": [{"start": True, "level": True, "flow": True, "dry": False, "slot": {"index": 1, "type": "ASA", "color": "010101"}}],
+                              "dried": [{"box": 0, "temp": 44, "minutes": 330, "model_id": 40002}]}
+    refused(send_rig.app.post(URL, json=GO), "busy")
+    assert len(sent(send_rig)["sent"]) == 1
+    saved = send_rig.app.get(URL).json()["saved"]                                       # remembered for next time
+    assert saved == {"level": True, "flow": True, "dry": True, "minutes": "print", "temps": {"45": 44}}
+    assert "saved" in send_rig.app.get("/api/send/big-one/job1").json() and send_rig.app.get("/api/send/big-one/job1").json()["saved"] == {}
+
+
+def test_never_on_a_busy_or_troubled_printer(send_rig):
+    for state, words in (("printing", "busy"), ("paused", "busy"), ("error", "problem")):
+        send_rig.set(print_stats={"state": state})
+        refused(send_rig.app.post(URL, json=GO), words)                                 # at once: it asks the printer, not its memory
+        refused(send_rig.app.post(URL, json={**GO, "start": False}), words)
+        assert words in send_rig.app.get(URL).json()["refused"]
+    send_rig.prn.post("/fake/power/0")
+    refused(send_rig.app.post(URL, json=GO), "off or not answering")
+    assert sent(send_rig)["sent"] == []
+
+
+def test_needs_a_clear_bed_a_filled_slot_and_a_safe_temperature(send_rig):
+    refused(send_rig.app.post(URL, json={**GO, "bed_clear": False}), "bed is clear")
+    for slot in (None, 2, 9, "x"):
+        refused(send_rig.app.post(URL, json={**GO, "slot": slot}), "Pick an ACE slot")
+    for dry, words in (({"temp": 60, "minutes": 240}, "slot 4 holds PLA+"), ({"temp": 20, "minutes": 240}, "35 to 45"),
+                       ({"temp": 45, "minutes": 5}, "half an hour"), ({"temp": None}, "temperature and time")):
+        refused(send_rig.app.post(URL, json={**GO, "dry": dry}), words)
+    send_rig.prn.post("/fake/ace_drop")
+    wait_for(lambda: not ace(send_rig)["connected"])
+    refused(send_rig.app.post(URL, json=GO), "ACE isn't connected")
+    assert sent(send_rig) == {"sent": [], "dried": []}
+    assert httpx.post(f"http://127.0.0.1:{APP}{URL}", json=GO, trust_env=False).status_code == 403       # another web site can't press it
+
+
+def test_a_double_press_sends_once(send_rig):
+    send_rig.add.post("/fake/set", json={"slow": 1})
+    got = []
+    threads = [threading.Thread(target=lambda: got.append(send_rig.app.post(URL, json=GO).status_code)) for _ in range(4)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert sorted(got) == [200, 409, 409, 409] and len(sent(send_rig)["sent"]) == 1
+    send_rig.ends("standby")                          # the printer hasn't shown the print yet
+    refused(send_rig.app.post(URL, json=GO), "just sent")
+
+
+def test_problems_are_passed_on(send_rig):
+    send_rig.add.post("/fake/set", json={"refuse": "The printer refused it (code 1)."})
+    refused(send_rig.app.post(URL, json=GO), "code 1")
+    send_rig.add.post("/fake/set", json={"refuse": "", "dry_refuse": "code 11505"})
+    r = send_rig.app.post(URL, json={**GO, "dry": {"temp": 45, "minutes": 60}}).json()  # a clear no may be tried again at once
+    assert "Sent" in r["message"] and "11505" in r["dry_error"]
+    send_rig.stop("addons", hard=True)
+    refused(send_rig.app.get("/api/files"), "isn't answering")
+    assert send_rig.app.get("/api/state").status_code == 200
+
+
+def test_another_printer_gets_a_plain_upload_and_only_its_own_files(send_rig):
+    url = "/api/send/big-one/job1"
+    refused(send_rig.app.post(url, json=GO), "Takes files sliced for")
+    s = send_rig.app.get("/api/settings").json()
+    assert s["pislicer_password"] == "(saved)"
+    s["printers"][1]["accepts"] = "InfiMech"
+    send_rig.app.post("/api/settings", json=s)
+    refused(send_rig.app.post(url, json=GO), "sliced for Anycubic Kobra S1")
+    s["printers"][1]["accepts"] = "kobra"             # pretend it is one more Kobra
+    send_rig.app.post("/api/settings", json=s)
+    o = send_rig.app.get(url).json()
+    assert not o["refused"] and not o["kobra"] and "slots" not in o                     # no ACE options here
+    assert send_rig.app.post(url, json={**GO, "start": False}).json()["message"] == "The file is on the printer"
+    assert send_rig.klipper.get("/fake/calls").json()["started"] == []
+    assert "starting" in send_rig.app.post(url, json=GO).json()["message"]
+    k = send_rig.klipper.get("/fake/calls").json()
+    assert k["started"] == ["box_x1.gcode"] and k["files"] == {"box_x1.gcode": 600000}
+    assert not list((send_rig.data / "tmp").iterdir()) and sent(send_rig)["sent"] == []
+
+
+def test_kobra_extras_stay_off_when_pi_slicer_has_them_off(send_rig):
+    send_rig.add.post("/fake/set", json={"kobra_s1": False})
+    assert not send_rig.app.get(URL).json()["kobra"]
+    assert send_rig.app.post(URL, json=GO).status_code == 200
+    assert sent(send_rig)["sent"] == [{"start": True}]
+
+
+def test_ace_is_asked_gently(send_rig):
+    calls = send_rig.prn.get("/fake/calls").json()["calls"]
+    time.sleep(1)
+    new = send_rig.prn.get("/fake/calls").json()["calls"][len(calls):]
+    assert {c[2] for c in new} == {"/printer/objects/query"} and send_rig.prn.get("/fake/calls").json()["sockets"] == 0
