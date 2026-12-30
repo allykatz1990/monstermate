@@ -8,9 +8,11 @@ this loop got last.
 import asyncio
 import time
 import traceback
+from urllib.parse import urlparse
 
-from . import addons, config
+from . import addons, config, projects
 from .camera import Relay
+from .lan import Lan
 from .moonraker import BUSY, Printer
 from .timelapse import Recorder, VideoQueue
 
@@ -21,6 +23,7 @@ class Watch:
     def __init__(self, cfg: dict, videos: VideoQueue):
         self.cfg = cfg
         self.printer = Printer(cfg)
+        self.lan = Lan(urlparse(cfg["url"]).hostname)       # only used to send a project file to a Kobra
         self.relay = Relay(cfg["stream_url"], cfg["snapshot_url"])
         self.recorder = Recorder(cfg["id"], self.relay, videos)
         self.status = {"online": False, "state": "starting"}
@@ -44,6 +47,7 @@ class Watch:
                     self._ace_at = self.checked
                     self._on_ace(status.pop("ace"), status)
                 self.status = status
+                projects.follow(self.cfg["id"], status)     # checks off a project's file when its print is done
                 if status["state"] == "printing" and before["state"] not in ("printing", "paused", "offline", "starting"):
                     self.ace_drop = self.ace_drop if self.ace and not self.ace["connected"] else None
                 # The time lapse runs beside this loop: a camera that hangs must not hold

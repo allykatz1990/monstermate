@@ -1,5 +1,6 @@
 """
-sender.py: send a sliced file from Pi Slicer to a free printer.
+sender.py: send a sliced file to a free printer. The file is one of Pi Slicer's jobs
+or a project file from your computer (projects.py).
 
 Rules this file keeps, whatever the page does:
   - It only runs because someone pressed a button. Nothing here is automatic.
@@ -11,14 +12,20 @@ Rules this file keeps, whatever the page does:
     double press can't start twice while the printer is still waking up.
   - A file only goes to a printer it was sliced for.
 
-Two ways to send:
-  1. The printer Pi Slicer itself is set up for: through Pi Slicer, which knows
-     about ACE slots, leveling, flow calibration and drying.
-  2. Any other Moonraker printer: a plain upload (and start). No extra options,
+Three ways to send:
+  1. A Pi Slicer job to the printer Pi Slicer is set up for: through Pi Slicer,
+     which knows about ACE slots, leveling, flow calibration and drying.
+  2. A project file to a Kobra with an ACE: the same start message, sent from here
+     (lan.py), because Pi Slicer can only send its own jobs.
+  3. Everything else: a plain Moonraker upload (and start). No extra options,
      because there the slicer profile's start G-code decides about leveling.
+1 and 2 share their checks and their screen; only the class that talks differs.
 """
+import asyncio
 import json
 import os
+import secrets
+import socket
 import tempfile
 import threading
 import time
@@ -26,8 +33,8 @@ from urllib.parse import urlparse
 
 import httpx
 
-from . import config
-from .addons import AddonError, PiSlicer, Spoolman
+from . import config, lan, projects
+from .addons import AddonError, NoAnswer, PiSlicer, Spoolman
 
 FREE = ("standby", "complete", "cancelled")
 HOLD = 120                       # seconds after a start in which no second one is accepted
@@ -116,9 +123,9 @@ def drying(box: dict, presets: dict) -> dict:
     return {"min": MIN_TEMP, "max": limit, "why": why, "now": box.get("temp"), "already": bool(box.get("drying"))}
 
 
-def _hours_of(job: dict) -> int:
+def _minutes(seconds) -> int:
     """The print's length in minutes, rounded up to half hours, like Pi Slicer does."""
-    seconds = (job.get("stats") or {}).get("seconds") or 4 * 3600
+    seconds = seconds or 4 * 3600
     return min(MAX_MINUTES, max(MIN_MINUTES, -(-int(seconds) // 1800) * 30))
 
 
@@ -129,31 +136,135 @@ async def _job(slicer: PiSlicer, job_id: str) -> dict:
     return job
 
 
-async def _ace(slicer: PiSlicer) -> dict:
-    """Pi Slicer's look at the ACE: {ok, error, boxes, presets}. Never raises."""
-    try:
-        return await slicer.get("/api/ace")
-    except AddonError as e:
-        return {"ok": False, "error": str(e), "boxes": [], "presets": {}}
+# --- the two ways to talk to a Kobra ---------------------------------------------------
 
+class ViaPiSlicer:
+    """A Pi Slicer job: Pi Slicer does the talking."""
+
+    def __init__(self, slicer: PiSlicer, job_id: str):
+        self.slicer, self.job_id = slicer, job_id
+
+    async def ace(self) -> dict:
+        """{ok, error, boxes, presets}. Never raises."""
+        try:
+            return await self.slicer.get("/api/ace")
+        except AddonError as e:
+            return {"ok": False, "error": str(e), "boxes": [], "presets": {}}
+
+    async def start(self, slot, level: bool, flow: bool):
+        # "dry" stays off here: Pi Slicer would pick the temperature by itself, and
+        # this screen shows and limits it. Drying is started right after instead.
+        await self.slicer.post(f"/api/jobs/{self.job_id}/send", {"start": True, "level": level, "flow": flow, "dry": False, "slot": slot})
+
+    async def dry(self, box: dict, temp: int, minutes: int) -> dict:
+        return await self.slicer.post("/api/ace/dry", {"box": box["id"], "temp": temp, "minutes": minutes, "model_id": box.get("model_id")})
+
+
+class ViaLan:
+    """A project file: the same commands, from here."""
+
+    def __init__(self, w, pid: str, fid: str):
+        self.w, self.pid, self.fid, self.f = w, pid, fid, projects.file(pid, fid)
+
+    async def _call(self, fn, *args):
+        """The LAN Mode calls wait for the printer, so they run beside the rest."""
+        try:
+            return await asyncio.to_thread(fn, *args)
+        except lan.NoAnswer:
+            raise NoAnswer("The printer didn't answer. Look at it before you try again.")
+        except (lan.LanError, OSError) as e:
+            raise AddonError(str(e))
+
+    async def ace(self) -> dict:
+        try:
+            return {"ok": True, **await self._call(self.w.lan.status)}
+        except AddonError as e:
+            return {"ok": False, "error": str(e), "boxes": [], "presets": {}}
+
+    async def start(self, slot, level: bool, flow: bool):
+        if slot is None:               # the start message has to name a slot
+            raise AddonError("No ACE slot can be picked, so this can't be started from here")
+        name = projects.remote_name(self.pid, self.fid)
+        await self._call(self.w.lan.start_print, link(self.w, projects.disk(self.pid, self.f), name), self.f["md5"], self.f["size"],
+                         name, slot, self.f.get("color") or "", level, flow, self.f.get("tool") or 0)
+
+    async def dry(self, box: dict, temp: int, minutes: int) -> dict:
+        return await self._call(self.w.lan.start_drying, box["id"], temp, minutes, box.get("model_id"))
+
+
+# The printer fetches a print from here itself. Each start makes one link with a
+# random word in it that stops working after half an hour: {word: (file, name, until)}
+_links: dict[str, tuple] = {}
+
+
+def link(w, path, name: str) -> str:
+    now = time.time()
+    for old in [k for k, v in _links.items() if v[2] < now]:
+        del _links[old]
+    word = secrets.token_urlsafe(16)
+    _links[word] = (path, name, now + 1800)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.connect((urlparse(w.cfg["url"]).hostname, 9))      # sends nothing; it only shows which of this
+        here = s.getsockname()[0]                            # machine's addresses the printer can reach
+    return f"http://{here}:{os.getenv('PORT', '8095')}/api/printfile/{word}/{name}"
+
+
+def linked(word: str, name: str):
+    item = _links.get(word)
+    return item[0] if item and item[1] == name and item[2] >= time.time() else None
+
+
+# --- the send screen ------------------------------------------------------------------------
 
 async def options(w, slicer: PiSlicer, spoolman: Spoolman, job_id: str) -> dict:
-    """Everything the send screen shows for this file on this printer."""
+    """Everything the send screen shows for a Pi Slicer job on this printer."""
     job = await _job(slicer, job_id)
     own = await is_own(w, slicer)
     status = await w.printer.status()
     stats = job.get("stats") or {}
-    out = {"file": job.get("gcode"), "machine": job.get("machine"), "grams": stats.get("grams"), "time": stats.get("time"),
+    out = {"file": job.get("gcode"), "machine": job.get("machine"), "grams": stats.get("grams"),
            "refused": refusal(w, status) or wrong_printer(w, job, own), "kobra": False, "saved": choices(w.cfg["id"])}
-    if not own or not (await slicer.get("/api/features")).get("kobra_s1"):
-        return out
-    material = await slicer.material(job.get("filament") or "")
-    out.update(kobra=True, material=material, slots=[], ace_error="", dry=None, print_minutes=_hours_of(job))
-    ace = await _ace(slicer)
+    if own and (await slicer.get("/api/features")).get("kobra_s1"):
+        out.update(await _kobra_options(w, spoolman, ViaPiSlicer(slicer, job_id), await slicer.material(job.get("filament") or ""),
+                                        (job.get("spool") or {}).get("id"), stats.get("seconds")))
+    return out
+
+
+async def file_options(w, only_one: bool, spoolman: Spoolman, pid: str, fid: str) -> dict:
+    """The same for a project file. only_one: this is the only printer there is."""
+    f = projects.file(pid, fid)
+    status = await w.printer.status(ace=True)       # asked now: right after a start, w.ace isn't known yet
+    out = {"file": f["name"], "machine": f["machine"], "grams": f["grams"],
+           "refused": refusal(w, status) or wrong_machine(w, f, only_one), "kobra": False, "saved": choices(w.cfg["id"])}
+    if (status.get("ace") or w.ace) and not out["refused"]:
+        out.update(await _kobra_options(w, spoolman, ViaLan(w, pid, fid), f["material"], None, f["seconds"]))
+        if f["filaments"] != 1:
+            out["no_start"] = SEVERAL
+        elif not out["slots"]:
+            out["no_start"] = (out["ace_error"] or "Every ACE slot is empty") + ". Without a slot this can't be started from here."
+    return out
+
+
+SEVERAL = "This file uses more than one filament, and this screen can only pick one slot. Use Send only, then start it on the printer's screen."
+
+
+def wrong_machine(w, f: dict, only_one: bool) -> str:
+    """Project files say themselves which printer they were sliced for."""
+    if w.cfg["accepts"] and f["machine"]:
+        return wrong_printer(w, f, False)
+    if only_one:
+        return ""
+    return wrong_printer(w, f, False) or "This file doesn't say which printer it was sliced for"
+
+
+async def _kobra_options(w, spoolman: Spoolman, via, material: str, wanted, seconds) -> dict:
+    """The ACE part of the screen. wanted: the spool the file was sliced for, if known."""
+    out = {"kobra": True, "material": material, "slots": [], "slot": None, "ace_error": "", "dry": None, "print_minutes": _minutes(seconds)}
+    ace = await via.ace()
     if not ace.get("ok") or not ace.get("boxes"):
         out["ace_error"] = ace.get("error") or "The printer reports no ACE"
         return out
-    # Pi Slicer's start command only counts slots within the first ACE.
+    # The start command only counts slots within the first ACE.
     box = ace["boxes"][0]
     spools = await spoolman.get()
     by_slot = {g["slot"]: g["spool_id"] for g in (w.ace or {}).get("gates") or []}
@@ -162,7 +273,6 @@ async def options(w, slicer: PiSlicer, spoolman: Spoolman, job_id: str) -> dict:
             out["slots"].append({"index": s["index"], "type": s.get("type") or "", "color": s.get("color") or "",
                                  "loaded": bool(s.get("loaded")), "spool": spools.get(by_slot.get(s["index"] + 1))})
     # Start on the spool the file was sliced for, else the first slot with its material.
-    wanted = (job.get("spool") or {}).get("id")
     pick = next((s for s in out["slots"] if wanted and s["spool"] and s["spool"]["id"] == wanted), None) \
         or next((s for s in out["slots"] if material and s["type"].upper() == material), None)
     out["slot"] = pick["index"] if pick else None
@@ -172,21 +282,26 @@ async def options(w, slicer: PiSlicer, spoolman: Spoolman, job_id: str) -> dict:
 
 # --- sending ---------------------------------------------------------------------------
 
-async def send(w, slicer: PiSlicer, job_id: str, want: dict) -> dict:
-    """want: {start, bed_clear, level, flow, slot, dry: {temp, minutes} or null}"""
+def _first_checks(w, want: dict) -> bool:
+    """What every send starts with. Returns whether the print should start."""
     if w.sending.locked():
         raise AddonError("A file is already being sent to this printer")
+    if want.get("start") and not want.get("bed_clear"):
+        raise AddonError("Check that the bed is clear, then tick the box")
+    return bool(want.get("start"))
+
+
+async def send(w, slicer: PiSlicer, job_id: str, want: dict) -> dict:
+    """A Pi Slicer job. want: {start, bed_clear, level, flow, slot, dry: {temp, minutes} or null}"""
+    start = _first_checks(w, want)
     async with w.sending:
-        start = bool(want.get("start"))
-        if start and not want.get("bed_clear"):
-            raise AddonError("Check that the bed is clear, then tick the box")
         job = await _job(slicer, job_id)
         own = await is_own(w, slicer)
         problem = wrong_printer(w, job, own) or refusal(w, await w.printer.status())
         if problem:
             raise AddonError(problem)
         if not own:
-            return await _plain(w, slicer, job, start)
+            return await _fetch_and_send(w, slicer, job, start)
         if not start:
             await slicer.post(f"/api/jobs/{job_id}/send", {"start": False})
             return {"message": "The file is on the printer"}
@@ -194,16 +309,37 @@ async def send(w, slicer: PiSlicer, job_id: str, want: dict) -> dict:
             w.hold_until = time.time() + HOLD
             await slicer.post(f"/api/jobs/{job_id}/send", {"start": True})
             return {"message": "Sent. The print is starting."}
-        return await _kobra(w, slicer, job_id, want)
+        return await _kobra(w, ViaPiSlicer(slicer, job_id), want)
 
 
-async def _kobra(w, slicer: PiSlicer, job_id: str, want: dict) -> dict:
+async def send_file(w, only_one: bool, pid: str, fid: str, want: dict) -> dict:
+    """A project file, with the same choices."""
+    start = _first_checks(w, want)
+    async with w.sending:
+        f = projects.file(pid, fid)
+        status = await w.printer.status(ace=True)
+        problem = wrong_machine(w, f, only_one) or refusal(w, status)
+        if problem:
+            raise AddonError(problem)
+        if not projects.disk(pid, f).is_file():
+            raise AddonError("This file is gone from the disk. Add it again.")
+        ace = status.get("ace") or w.ace
+        if start and ace:
+            if not ace["connected"]:
+                raise AddonError("The ACE isn't connected. Check its cable, then try again.")
+            if f["filaments"] != 1:
+                raise AddonError(SEVERAL)
+            return await _kobra(w, ViaLan(w, pid, fid), want)
+        return await _upload(w, projects.disk(pid, f), projects.remote_name(pid, fid), start)
+
+
+async def _kobra(w, via, want: dict) -> dict:
     level, flow, dry = bool(want.get("level")), bool(want.get("flow")), want.get("dry")
-    ace = await _ace(slicer)
-    box = (ace.get("boxes") or [None])[0]
-    slot = None
     if w.ace and not w.ace["connected"]:
         raise AddonError("The ACE isn't connected. Check its cable, then try again.")
+    ace = await via.ace()
+    box = (ace.get("boxes") or [None])[0]
+    slot = None
     loaded = [s for s in (box or {}).get("slots") or [] if not s.get("empty")]
     if loaded:                         # checked again now: a spool may have been pulled since the page opened
         slot = next((s for s in loaded if s["index"] == want.get("slot")), None)
@@ -226,12 +362,11 @@ async def _kobra(w, slicer: PiSlicer, job_id: str, want: dict) -> dict:
     # From here the printer may start, even if the answer gets lost on the way.
     w.hold_until = time.time() + HOLD
     try:
-        # "dry" stays off here: Pi Slicer would pick the temperature by itself,
-        # and this screen shows and limits it. It's started right after instead.
-        await slicer.post(f"/api/jobs/{job_id}/send", {"start": True, "level": level, "flow": flow, "dry": False, "slot": slot})
-    except AddonError as e:
-        if "too long" not in str(e):
-            w.hold_until = 0           # a clear no: trying again is fine
+        await via.start(slot, level, flow)
+    except NoAnswer:
+        raise                          # it may be starting: the hold stays
+    except AddonError:
+        w.hold_until = 0               # a clear no: trying again is fine
         raise
     said = ["Sent. " + (f"It prints from slot {slot['index'] + 1}" if slot else "It prints with what's loaded")
             + (", after " + " and ".join(x for x in (level and "leveling the bed", flow and "flow calibration") if x) if level or flow else "") + "."]
@@ -240,7 +375,7 @@ async def _kobra(w, slicer: PiSlicer, job_id: str, want: dict) -> dict:
     if dry:
         save.update(minutes="print" if dry.get("as_print") else minutes, temps={str(limit["max"]): temp})
         try:                           # the print is on its way: a dryer problem is reported next to it
-            r = await slicer.post("/api/ace/dry", {"box": box["id"], "temp": temp, "minutes": minutes, "model_id": box.get("model_id")})
+            r = await via.dry(box, temp, minutes)
             said.append(f"The ACE dries at {r['temp']}°C for {r['minutes'] / 60:g} hours.")
         except (AddonError, KeyError) as e:
             out["dry_error"] = f"The dryer didn't start: {e}"
@@ -248,29 +383,32 @@ async def _kobra(w, slicer: PiSlicer, job_id: str, want: dict) -> dict:
     return {"message": " ".join(said), **out}
 
 
-async def _plain(w, slicer: PiSlicer, job: dict, start: bool) -> dict:
-    """Upload to a Moonraker printer, the way any slicer does."""
-    tmp_dir = config.DATA_DIR / "tmp"
-    tmp_dir.mkdir(exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=tmp_dir, suffix=".gcode")
+async def _fetch_and_send(w, slicer: PiSlicer, job: dict, start: bool) -> dict:
+    """A Pi Slicer job for another printer: get the file here first."""
+    fd, tmp = tempfile.mkstemp(dir=projects.TMP, suffix=".gcode")
     try:
         with os.fdopen(fd, "wb") as f:
             await slicer.download(job["id"], f)
-        if start:
-            # A long download may have passed: look once more.
-            problem = refusal(w, await w.printer.status())
-            if problem:
-                raise AddonError(problem)
-            w.hold_until = time.time() + HOLD
-        with open(tmp, "rb") as f:
-            started = await w.printer.upload(f, job.get("gcode") or "print.gcode", start)
+        problem = refusal(w, await w.printer.status())       # a long download may have passed: look once more
+        if problem:
+            raise AddonError(problem)
+        return await _upload(w, tmp, job.get("gcode") or "print.gcode", start)
+    finally:
+        os.unlink(tmp)
+
+
+async def _upload(w, path, name: str, start: bool) -> dict:
+    """To a Moonraker printer, the way any slicer does."""
+    if start:
+        w.hold_until = time.time() + HOLD
+    try:
+        with open(path, "rb") as f:
+            started = await w.printer.upload(f, name, start)
     except httpx.HTTPError:
         raise AddonError("The upload didn't finish. Look at the printer before you try again.")
     except ValueError as e:
         w.hold_until = 0
         raise AddonError(str(e))
-    finally:
-        os.unlink(tmp)
     if start and not started:
         w.hold_until = 0
         raise AddonError("The file is on the printer, but it didn't start printing")

@@ -14,6 +14,17 @@ JSON API.
   GET  /api/files/{job}/preview.png        a file's picture
   GET  /api/send/{printer}/{job}           what the send screen shows
   POST /api/send/{printer}/{job}           send it (and start it, if asked)
+  GET  /api/projects                       projects, how much is left, free disk space
+  POST /api/projects                       {name}: a new project
+  GET  /api/projects/{project}             its stages and files
+  POST /api/projects/{project}/plan        [{path, size}]: where a folder's files will go
+  PUT  /api/projects/{project}/file?path=  one G-code file, as the plain request body
+  PUT  /api/projects/{project}/zip         a zip, unpacked in the background
+  POST /api/projects/{project}/order       {stage, by}: move a stage up or down
+  POST /api/projects/{project}/delete      the project and all its files
+  POST .../files/{file}/printed, .../delete   GET .../files/{file}/picture
+  GET  /api/send/{printer}/file/{project}/{file}, POST   the send screen for one of them
+  GET  /api/printfile/{word}/{name}        where a Kobra fetches the print it was told to start
   GET  /api/settings, POST /api/settings   printers and add-ons
 
 It is meant for a home network. There is no login, so don't put it on the internet.
@@ -26,18 +37,20 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import config, sender, timelapse
+from . import config, projects, sender, timelapse
 from .addons import AddonError
 from .camera import BOUNDARY
 from .watcher import Watchers
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 STATIC = pathlib.Path(__file__).parent / "static"
 watchers = Watchers()
 
 
 @contextlib.asynccontextmanager
 async def _lifespan(_app):
+    config.load()                          # makes the data folder on the very first start
+    projects.start()
     await watchers.reload()
     yield
     await watchers.close()
@@ -147,6 +160,102 @@ async def send_options(printer_id: str, job_id: str):
 @app.post("/api/send/{printer_id}/{job_id}")
 async def send(printer_id: str, job_id: str, request: Request):
     return await sender.send(_watch(printer_id), watchers.slicer, _job_id(job_id), await request.json())
+
+
+# --- projects -------------------------------------------------------------------------
+
+@app.exception_handler(projects.ProjectError)
+async def _project_error(_request, e: projects.ProjectError):
+    return JSONResponse({"detail": str(e)}, status_code=409)
+
+
+def _size(request: Request) -> int:
+    """Uploads say their size up front, so a full disk is noticed before the first byte."""
+    try:
+        return int(request.headers["content-length"])
+    except (KeyError, ValueError):
+        raise HTTPException(411, "The upload has to say how big it is")
+
+
+@app.get("/api/projects")
+def project_list():
+    return {"projects": projects.listing(), "free_gb": round(max(0, projects.free_gb() - config.MIN_FREE_GB))}
+
+
+@app.post("/api/projects")
+async def project_new(request: Request):
+    return {"id": projects.create((await request.json()).get("name"))}
+
+
+@app.get("/api/projects/{pid}")
+def project(pid: str):
+    return projects.detail(pid)
+
+
+@app.post("/api/projects/{pid}/plan")
+async def project_plan(pid: str, request: Request):
+    return projects.plan(pid, await request.json())
+
+
+@app.put("/api/projects/{pid}/file")
+async def project_file(pid: str, path: str, request: Request):
+    return {"added": await projects.receive(request.stream(), pid, path, _size(request))}
+
+
+@app.put("/api/projects/{pid}/zip")
+async def project_zip(pid: str, request: Request):
+    await projects.receive_zip(request.stream(), pid, _size(request))
+    return {"ok": True}
+
+
+@app.post("/api/projects/{pid}/order")
+async def project_order(pid: str, request: Request):
+    body = await request.json()
+    projects.move_stage(pid, str(body.get("stage")), 1 if body.get("by", 1) > 0 else -1)
+    return projects.detail(pid)
+
+
+@app.post("/api/projects/{pid}/delete")
+def project_delete(pid: str):
+    projects.remove(pid, None)
+    return {"ok": True}
+
+
+@app.post("/api/projects/{pid}/files/{fid}/printed")
+async def project_printed(pid: str, fid: str, request: Request):
+    projects.set_printed(pid, fid, bool((await request.json()).get("printed")))
+    return {"ok": True}
+
+
+@app.post("/api/projects/{pid}/files/{fid}/delete")
+def project_file_delete(pid: str, fid: str):
+    projects.remove(pid, fid)
+    return {"ok": True}
+
+
+@app.get("/api/projects/{pid}/files/{fid}/picture")
+def project_picture(pid: str, fid: str):
+    if not projects.file(pid, fid)["thumb"]:
+        raise HTTPException(404, "This file has no picture")
+    return FileResponse(projects.ROOT / pid / "thumbs" / fid, media_type="image/png", headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/api/send/{printer_id}/file/{pid}/{fid}")
+async def send_file_options(printer_id: str, pid: str, fid: str):
+    return await sender.file_options(_watch(printer_id), len(watchers.all) == 1, watchers.spoolman, pid, fid)
+
+
+@app.post("/api/send/{printer_id}/file/{pid}/{fid}")
+async def send_file(printer_id: str, pid: str, fid: str, request: Request):
+    return await sender.send_file(_watch(printer_id), len(watchers.all) == 1, pid, fid, await request.json())
+
+
+@app.get("/api/printfile/{word}/{name}")
+def printfile(word: str, name: str):
+    path = sender.linked(word, name)
+    if not path:
+        raise HTTPException(404, "This link has expired")
+    return FileResponse(path, media_type="application/octet-stream", filename=name)
 
 
 # --- time lapses --------------------------------------------------------------------

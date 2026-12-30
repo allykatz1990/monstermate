@@ -117,19 +117,20 @@ async function drawFiles() {
       <div class="file"><b>${esc(f.name)}</b></div>
       <div class="dim">${esc([f.time, f.grams && `${Math.round(f.grams)} g`, f.filament].filter(Boolean).join(", "))}</div>
       <div class="dim">${esc(f.machine || "")}</div><div class="btns"><button class="b">Send to a printer</button></div><div class="s"></div>`;
-    $("button", el).onclick = () => pickPrinter(f, $(".s", el)).catch((e) => toast(e.message));
+    $("button", el).onclick = () => pickPrinter(f.id, $(".s", el)).catch((e) => toast(e.message));
     box.append(el);
   }
 }
 
-async function pickPrinter(f, box) {
+// The send screen, for a Pi Slicer job ("job1") or a project file ("file/boat/1a2b").
+async function pickPrinter(what, box) {
   const { printers } = await api("/api/state");
   if (!printers.length) return toast("Add a printer in Settings first");
   const free = printers.find((p) => ["standby", "complete", "cancelled"].includes(p.state)) || printers[0];
   box.className = "s sendbox";
   box.innerHTML = `<label>Printer<select class="p">${printers.map((p) =>
     `<option value="${p.id}" ${p === free ? "selected" : ""}>${esc(p.name)}: ${esc((STATES[p.state] || [p.state])[0])}</option>`).join("")}</select></label><div class="o"></div>`;
-  const go = () => sendScreen(f, $(".p", box).value, box).catch((e) => { $(".o", box).innerHTML = `<div class="note bad">${esc(e.message)}</div>`; closeButton(box); });
+  const go = () => sendScreen(what, $(".p", box).value, box).catch((e) => { $(".o", box).innerHTML = `<div class="note bad">${esc(e.message)}</div>`; closeButton(box); });
   $(".p", box).onchange = go;
   await go();
 }
@@ -142,10 +143,10 @@ function closeButton(box) {
 
 const tick = (k, text, on) => `<label class="tick"><input type="checkbox" data-o="${k}" ${on ? "checked" : ""}><span>${text}</span></label>`;
 
-async function sendScreen(f, printer, box) {
+async function sendScreen(what, printer, box) {
   const o = $(".o", box);
   o.innerHTML = `<div class="dim" style="margin-top:10px">Asking the printer...</div>`;
-  const s = await api(`/api/send/${printer}/${f.id}`);
+  const s = await api(`/api/send/${printer}/${what}`);
   if ($(".p", box).value !== printer) return;        // another printer was picked meanwhile
   if (s.refused) { o.innerHTML = `<div class="note">${esc(s.refused)}</div>`; return closeButton(box); }
   const had = s.saved, d = s.dry;
@@ -153,10 +154,11 @@ async function sendScreen(f, printer, box) {
   if (s.kobra) {
     if (s.slots.length) h += `<label>Feed from<select data-o="slot">${s.slot === null ? `<option value="">Pick a slot</option>` : ""}${s.slots.map((t) =>
       `<option value="${t.index}" ${t.index === s.slot ? "selected" : ""}>Slot ${t.index + 1}: ${esc(t.type || "unknown")}${t.spool ? `, ${esc([t.spool.vendor, t.spool.name].filter(Boolean).join(" "))}${t.spool.left_g !== null ? `, ${t.spool.left_g} g left` : ""}` : ""}</option>`).join("")}</select></label><div class="w"></div>`;
-    else h += `<div class="note">${esc(s.ace_error || "Every ACE slot is empty")}. It would print with what's loaded in the printer.</div>`;
-    h += tick("level", "Level the bed first", had.level) + tick("flow", "Flow calibration first (not confirmed on a real printer yet)", had.flow);
+    else if (!s.no_start) h += `<div class="note">${esc(s.ace_error || "Every ACE slot is empty")}. It would print with what's loaded in the printer.</div>`;
+    if (s.no_start) h += `<div class="note">${esc(s.no_start)}</div>`;
+    else h += tick("level", "Level the bed first", had.level) + tick("flow", "Flow calibration first (not confirmed on a real printer yet)", had.flow);
     if (d && d.already) h += `<div class="dim" style="margin-top:10px">The ACE is already drying</div>`;
-    else if (d) {
+    else if (d && !s.no_start) {
       const asPrint = had.minutes === undefined || had.minutes === "print";
       h += tick("dry", "Dry the filament while it prints", had.dry) + `<div class="d two" ${had.dry ? "" : "hidden"}>
         <label>Temperature (${d.min} to ${d.max}°C)<input type="number" data-o="temp" min="${d.min}" max="${d.max}" value="${Math.min((had.temps || {})[d.max] || d.max, d.max)}"></label>
@@ -173,14 +175,14 @@ async function sendScreen(f, printer, box) {
     if (t && t.spool && t.spool.left_g !== null && s.grams > t.spool.left_g) warn.push(`This print needs ${Math.round(s.grams)} g, and the spool has ${t.spool.left_g} g left.`);
     if ($(".w", o)) $(".w", o).innerHTML = warn.map((x) => `<div class="note">${esc(x)}</div>`).join("");
     if ($(".d", o)) $(".d", o).hidden = !on("dry");
-    $(".go", o).disabled = !on("bed_clear") || (slot && slot.value === "");
+    $(".go", o).disabled = !!s.no_start || !on("bed_clear") || (slot && slot.value === "");
   };
   o.oninput = check; check();
   const post = async (start) => {
     const buttons = o.querySelectorAll("button"); buttons.forEach((b) => { b.disabled = true; });
     const slot = get("slot"), minutes = d && !d.already ? Math.round(+get("hours").value * 60) : 0;
     try {
-      const r = await api(`/api/send/${printer}/${f.id}`, { start, bed_clear: on("bed_clear"), level: on("level"), flow: on("flow"),
+      const r = await api(`/api/send/${printer}/${what}`, { start, bed_clear: on("bed_clear"), level: on("level"), flow: on("flow"),
         slot: slot && slot.value !== "" ? +slot.value : null,
         dry: on("dry") ? { temp: +get("temp").value, minutes, as_print: minutes === s.print_minutes } : null });
       o.innerHTML = `<div class="note go">${esc(r.message)}</div>${r.dry_error ? `<div class="note bad">${esc(r.dry_error)}</div>` : ""}`; closeButton(box);
@@ -189,6 +191,142 @@ async function sendScreen(f, printer, box) {
   $(".go", o).onclick = () => post(true);
   $(".only", o).onclick = () => post(false);
 }
+
+// --- Projects: files from this computer, in stages -------------------------------------------
+
+let project = null;                        // the one that is open, or null for the list
+const upload = { now: null };              // {text, share} while files are on their way from this browser
+const closed = new Set();                  // stages folded shut by hand
+const left = (t) => t.files === 0 ? "No files yet" : t.printed === t.files ? "All printed"
+  : `${t.files - t.printed} of ${t.files} left, ${time(t.seconds_left)}, ${t.grams_left} g`;
+const bar = (part) => `<div class="bar"><i style="width:${Math.round(part * 100)}%"></i></div>`;
+
+async function drawProjects() {
+  const box = $("#projects");
+  if (box.querySelector(".sendbox, input[type=text]:focus")) return;      // don't redraw under someone's fingers
+  const data = project ? await api(`/api/projects/${project}`) : await api("/api/projects");
+  const now = JSON.stringify([project, data, upload.now && upload.now.text]);
+  if (box.dataset.now === now && box.children.length) return;
+  box.dataset.now = now;
+  box.className = project ? "one" : "";
+  if (project) drawProject(box, data); else drawProjectList(box, data);
+}
+
+function addButtons(el, open) {
+  // open(): the project to add to, made first if need be. Three ways in, one after the other.
+  el.innerHTML = `<div class="btns"><button class="b main" data-k="zip">Add a zip</button><button class="b" data-k="folder">Add a folder</button><button class="b" data-k="files">Add files</button></div>`;
+  el.querySelectorAll("button").forEach((b) => {
+    b.disabled = !!upload.now;
+    b.onclick = () => {
+      const i = document.createElement("input"); i.type = "file";
+      if (b.dataset.k === "zip") i.accept = ".zip"; else i.multiple = true;
+      if (b.dataset.k === "folder") i.webkitdirectory = true;
+      i.onchange = async () => {
+        const files = [...i.files]; if (!files.length) return;
+        try {
+          const top = b.dataset.k === "folder" ? files[0].webkitRelativePath.split("/")[0] : b.dataset.k === "zip" ? files[0].name.replace(/\.zip$/i, "") : "";
+          project = await open(top);
+          await (b.dataset.k === "zip" ? sendZip(files[0]) : sendFiles(files));
+        } catch (e) { toast(e.message); }
+        upload.now = null; redraw();
+      };
+      i.click();
+    };
+  });
+}
+const redraw = () => { $("#projects").dataset.now = ""; if (tab === "projects") drawProjects().catch((e) => toast(e.message)); };
+
+// fetch() can't tell how far an upload is, the older XMLHttpRequest can.
+function put(path, body, moved) {
+  return new Promise((ok, no) => {
+    const x = new XMLHttpRequest(); x.open("PUT", path); x.setRequestHeader("X-MonsterMate", "1");
+    x.upload.onprogress = (e) => moved(e.loaded);
+    x.onerror = () => no(new Error("The upload was cut off. Add it again, and it goes on with what's missing."));
+    x.onload = () => { let j = {}; try { j = JSON.parse(x.responseText); } catch { /* not JSON */ } x.status < 400 ? ok(j) : no(new Error(j.detail || `Error ${x.status}`)); };
+    x.send(body);
+  });
+}
+
+function progress(text, share) {
+  upload.now = { text, share };
+  if (tab === "projects" && !$("#up")) redraw();
+  const el = $("#up"); if (el) el.innerHTML = `<div>${esc(text)}</div>${bar(share)}<div class="dim">Keep this page open until it's done.</div>`;
+}
+
+async function sendFiles(files) {
+  const pid = project, sizes = files.map((f) => ({ path: f.webkitRelativePath || f.name, size: f.size }));
+  const plan = await api(`/api/projects/${pid}/plan`, sizes);      // the Pi decides on stages and skips what it has
+  const todo = files.map((f, i) => [f, plan[i]]).filter(([, p]) => !p.skip), total = todo.reduce((n, [f]) => n + f.size, 0) || 1;
+  if (!todo.length) return toast(plan.some((p) => p.path) ? "All of these are here already" : "There are no G-code files in there");
+  let done = 0;
+  for (const [n, [f, p]] of todo.entries()) {
+    const show = (b) => progress(`Sending file ${n + 1} of ${todo.length}: ${f.name}`, (done + b) / total);
+    show(0);
+    await put(`/api/projects/${pid}/file?path=${encodeURIComponent(p.path)}`, f, show);
+    done += f.size;
+  }
+  toast(`${todo.length} file${todo.length === 1 ? "" : "s"} added`);
+}
+
+async function sendZip(f) {
+  progress(`Sending ${f.name}`, 0);
+  await put(`/api/projects/${project}/zip`, f, (b) => progress(b < f.size ? `Sending ${f.name}` : "Checking the zip", b / f.size));
+}
+
+function drawProjectList(box, { projects, free_gb }) {
+  box.innerHTML = `<div class="card"><h2>New project</h2><label>Name<input type="text" id="pname" placeholder="Leave empty to use the zip's or folder's name" autocomplete="off"></label><div class="add"></div>
+    <div class="dim" style="margin-top:10px">Folders become stages. ${free_gb} GB free for files.</div></div>`;
+  addButtons($(".add", box), async (top) => (await api("/api/projects", { name: $("#pname").value.trim() || top || "New project" })).id);
+  for (const p of projects) {
+    const el = document.createElement("div"); el.className = "card";
+    el.innerHTML = `<h2>${esc(p.name)}</h2>${bar(p.files ? p.printed / p.files : 0)}<div class="dim">${left(p)}</div><div class="btns"><button class="b">Open</button></div>`;
+    $("button", el).onclick = () => { project = p.id; redraw(); };
+    box.append(el);
+  }
+}
+
+function drawProject(box, p) {
+  const w = p.work, post = (path, body = {}) => api(`/api/projects/${p.id}/${path}`, body).then(redraw).catch((e) => toast(e.message));
+  box.innerHTML = `<div class="card"><button class="b small back">All projects</button><h2 style="margin-top:12px">${esc(p.name)}</h2>${bar(p.files ? p.printed / p.files : 0)}
+      <div class="dim">${left(p)}</div>${upload.now ? `<div id="up" class="note go"></div>` : ""}
+      ${w && !w.finished ? `<div class="note go">Unpacking ${w.done + 1} of ${w.total}: ${esc(w.name)}${bar(w.done / w.total)}<span class="dim">You can close this page.</span></div>` : ""}
+      ${w && w.finished && w.error ? `<div class="note bad">${esc(w.error)}</div>` : ""}<div class="add"></div></div>`;
+  if (upload.now) progress(upload.now.text, upload.now.share);
+  $(".back", box).onclick = () => { project = null; redraw(); };
+  addButtons($(".add", box), async () => p.id);
+  p.stages.forEach((s, n) => {
+    const el = document.createElement("details"), key = `${p.id}/${s.name}`; el.className = "card stage";
+    el.open = !closed.has(key); el.ontoggle = () => { el.open ? closed.delete(key) : closed.add(key); };
+    el.innerHTML = `<summary><div class="row"><h2>${esc(s.name || "No stage")}</h2>${tag(s.printed === s.files ? ["Done", "go"] : [`${s.printed} of ${s.files}`, ""])}</div><div class="dim">${left(s)}</div></summary>`;
+    for (const f of s.items) el.append(fileLine(p, f, post));
+    if (p.stages.length > 1) {
+      const b = document.createElement("div"); b.className = "btns";
+      b.innerHTML = `<button class="b small link" ${n ? "" : "disabled"}>Move up</button><button class="b small link" ${n < p.stages.length - 1 ? "" : "disabled"}>Move down</button>`;
+      const [up, down] = b.children; up.onclick = () => post("order", { stage: s.name, by: -1 }); down.onclick = () => post("order", { stage: s.name, by: 1 });
+      el.append(b);
+    }
+    box.append(el);
+  });
+  const del = document.createElement("div"); del.className = "btns";
+  del.innerHTML = `<button class="b small link">Delete this project</button>`;
+  $("button", del).onclick = () => { if (confirm(`Delete "${p.name}" and its ${p.files} files from the Pi? This can't be undone. The files on your computer stay.`)) api(`/api/projects/${p.id}/delete`, {}).then(() => { project = null; redraw(); }).catch((e) => toast(e.message)); };
+  box.append(del);
+}
+
+function fileLine(p, f, post) {
+  const el = document.createElement("div"); el.className = `line ${f.printed ? "done" : ""}`;
+  const day = (t) => new Date(t).toLocaleDateString([], { month: "short", day: "numeric" });
+  el.innerHTML = `<input type="checkbox" aria-label="Printed" ${f.printed ? "checked" : ""}>
+    ${f.thumb ? `<img loading="lazy" alt="" src="/api/projects/${p.id}/files/${f.id}/picture?${f.size}">` : `<span class="none"></span>`}
+    <div><div class="file" title="${esc(f.name)}">${esc(f.title)}</div><div class="dim">${esc([f.seconds && time(f.seconds), f.grams && `${Math.round(f.grams)} g`, f.material].filter(Boolean).join(", "))}</div>
+      ${f.printed ? `<div class="dim">Printed ${day(f.printed.at)}</div>` : f.last ? `<div class="dim">The last try was ${f.last.result === "cancelled" ? "cancelled" : "a failed print"}, ${day(f.last.at)}</div>` : ""}</div>
+    <div class="btns"><button class="b small send">Send</button><button class="b small link del">Delete</button></div><div class="s"></div>`;
+  $("input", el).onchange = (e) => post(`files/${f.id}/printed`, { printed: e.target.checked });
+  $(".send", el).onclick = () => pickPrinter(`file/${p.id}/${f.id}`, $(".s", el)).catch((e) => toast(e.message));
+  $(".del", el).onclick = () => { if (confirm(`Delete ${f.title} from the Pi? The file on your computer stays.`)) post(`files/${f.id}/delete`); };
+  return el;
+}
+window.addEventListener("beforeunload", (e) => { if (upload.now) e.preventDefault(); });
 
 // --- Time lapses ------------------------------------------------------------------
 
@@ -261,7 +399,7 @@ async function drawSettings() {
 
 // --- Tabs and refresh --------------------------------------------------------------------
 
-const draw = { printers: drawPrinters, files: drawFiles, lapses: drawLapses, settings: drawSettings };
+const draw = { printers: drawPrinters, projects: drawProjects, files: drawFiles, lapses: drawLapses, settings: drawSettings };
 function show(name) {
   tab = name;
   document.querySelectorAll("nav button").forEach((b) => b.classList.toggle("on", b.dataset.tab === name));

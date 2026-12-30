@@ -3,9 +3,8 @@ addons.py: Pi Slicer and Spoolman, both optional.
 
 Pi Slicer (github.com/allykatz1990/pislicer) already knows how to start a print
 on an Anycubic Kobra from a chosen ACE slot, with leveling, flow calibration and
-drying. Nothing of that is copied here: MonsterMate calls Pi Slicer's own API,
-so there is one piece of code that talks to the printer's LAN Mode, and a fix
-there is a fix here.
+drying. For Pi Slicer's own files MonsterMate calls Pi Slicer's API. Project files
+use a copy of its LAN Mode code (lan.py), because Pi Slicer can't send those.
 
 Spoolman (github.com/Donkie/Spoolman) knows the spools. SpoolTag and Rinkhals
 tie each ACE slot to a Spoolman spool number, which the printer reports.
@@ -17,6 +16,10 @@ import httpx
 
 class AddonError(Exception):
     """A problem worth showing as it is."""
+
+
+class NoAnswer(AddonError):
+    """The message went out and no answer came: it may or may not have worked."""
 
 
 class PiSlicer:
@@ -42,7 +45,7 @@ class PiSlicer:
                 if r.status_code == 401:
                     raise AddonError("Pi Slicer didn't accept the password (Settings)")
         except httpx.ReadTimeout:
-            raise AddonError("Pi Slicer took too long to answer. Look at the printer before you try again.")
+            raise NoAnswer("Pi Slicer took too long to answer. Look at the printer before you try again.")
         except httpx.HTTPError:
             raise AddonError("Pi Slicer isn't answering")
         if r.is_error:

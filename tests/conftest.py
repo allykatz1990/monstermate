@@ -39,12 +39,12 @@ class Rig:
         self.procs[name] = subprocess.Popen([sys.executable, *cmd], cwd=ROOT, env={**os.environ, **env})
 
     def start_app(self, **env):
-        self.spawn("app", "-m", "uvicorn", "app.main:app", "--port", str(APP), "--log-level", "warning",
-                   DATA_DIR=str(self.data), PRINTER_NAME="Kobra S1", PRINTER_URL=f"http://127.0.0.1:{PRN}",
-                   CAMERA_STREAM_URL=f"http://127.0.0.1:{CAM}", CAMERA_SNAPSHOT_URL=f"http://127.0.0.1:{CAM + 1}",
-                   POLL_PRINTING="0.2", POLL_IDLE="0.2", POLL_OFFLINE="0.3", TIMELAPSE_MAX_GAP="4",
-                   TIMELAPSE_NO_LAYER_WAIT="2", TIMELAPSE_NO_LAYER_INTERVAL="0.5", TIMELAPSE_MIN_FREE_GB="0.1",
-                   TIMELAPSE_HEIGHT="360", POLL_ACE="0.2", **env)
+        self.spawn("app", "-m", "uvicorn", "app.main:app", "--port", str(APP), "--log-level", "warning", **{**dict(
+            DATA_DIR=str(self.data), PRINTER_NAME="Kobra S1", PRINTER_URL=f"http://127.0.0.1:{PRN}", PORT=str(APP),
+            CAMERA_STREAM_URL=f"http://127.0.0.1:{CAM}", CAMERA_SNAPSHOT_URL=f"http://127.0.0.1:{CAM + 1}",
+            POLL_PRINTING="0.2", POLL_IDLE="0.2", POLL_OFFLINE="0.3", POLL_ACE="0.2", TIMELAPSE_MAX_GAP="4",
+            TIMELAPSE_NO_LAYER_WAIT="2", TIMELAPSE_NO_LAYER_INTERVAL="0.5", TIMELAPSE_MIN_FREE_GB="0.1",
+            TIMELAPSE_HEIGHT="360"), **env})
         wait_for(lambda: self.app.get("/api/health").json()["ok"], what="the app")
 
     def stop(self, name, hard=False):
@@ -98,6 +98,7 @@ def send_rig(tmp_path):
     r.spawn("klipper", "tests/fake_moonraker.py", str(PRN2), "--no-ace")
     r.spawn("addons", "tests/fake_addons.py", str(ADD), f"http://127.0.0.1:{PRN}")
     r.klipper = httpx.Client(base_url=f"http://127.0.0.1:{PRN2}", timeout=5, trust_env=False)
+    r.lan = httpx.Client(base_url="http://127.0.0.1:18910", timeout=5, trust_env=False)      # tests/fake_lan.py, where a test starts it
     r.add = httpx.Client(base_url=f"http://127.0.0.1:{ADD}", timeout=5, trust_env=False)
     for c, path in ((r.prn, "/server/info"), (r.klipper, "/server/info"), (r.add, "/api/v1/spool")):
         wait_for(lambda: c.get(path).is_success, what="the pretend devices")

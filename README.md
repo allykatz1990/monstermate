@@ -6,6 +6,7 @@ A small companion for [FDM Monster](https://github.com/fdm-monster/fdm-monster) 
 - **One camera, many viewers:** an ESP32 camera can only feed one viewer at a time. MonsterMate connects to it once and passes the picture on to everyone, FDM Monster included.
 - **What's in the ACE:** each slot's material and color, the Spoolman spool in it and the grams left (tagged with [SpoolTag](https://github.com/allykatz1990/spooltag) or any app that sets the slot's spool). A warning shows when the ACE drops out, with the time and the layer.
 - **Send files from [Pi Slicer](https://github.com/allykatz1990/pislicer) to a free printer:** pick the ACE slot, and level the bed, run flow calibration or dry the filament with it. It never sends to a busy printer, and nothing starts by itself.
+- **Projects:** upload sliced files from your computer, as a zip, a folder or one by one. Folders become stages, each file shows its picture, time and grams, and a file is checked off when its print finishes. You always see how many files, hours and grams are left.
 - **Several printers:** any mix of Moonraker printers. The ACE parts only show for a printer that has one.
 - **Gentle on the printer:** one small question every few seconds, no websocket, and never the printer's own webcam. A Kobra S1's processor is easily overloaded, and that has been linked to its ACE dropping out mid-print.
 
@@ -70,11 +71,30 @@ The print head isn't parked for the still, so it shows up in a different place e
 
 The waits, video size and speed can be changed in `.env`. See `.env.example`.
 
-## Sending a file
+## Projects
 
-The **Files** tab lists what Pi Slicer has sliced. **Send to a printer** asks the printer for its state, then shows what that printer can do.
+On the **Projects** tab, choose **Add a zip** (or a folder, or files):
 
-- **The printer Pi Slicer is set up for** gets the full screen: ACE slot, leveling, flow calibration and drying. MonsterMate asks Pi Slicer to do these, so there is only one piece of code that talks to the printer's LAN Mode.
+```
+Boat.zip
+  batch one/hull_plate.gcode        ->  project "Boat", stage "batch one"
+  batch two/hull_plate.gcode        ->  stage "batch two": the same name is fine, it's another file
+```
+
+- One folder around everything is taken as the project, not as a stage.
+- Stages are sorted like people do it: batch 0, one, two, three, 3.5, four. **Move up** and **Move down** change that.
+- Adding the same zip or folder again only brings in what's new. A file that was sliced again replaces the old one and is open again.
+- **Checking off:** by hand, or by itself when the printer was seen printing that file and then reports it complete. A cancelled or failed print stays open. This works for prints started here, or with **Send only** and then on the printer's own screen.
+- Only G-code is taken from a zip. A zip with paths that point outside it is refused, and nothing is unpacked unless 5 GB of disk stays free (`TIMELAPSE_MIN_FREE_GB`).
+- The files are in `data/projects`. Deleting a project on the page deletes them there, never on your computer.
+
+A project file goes to a Kobra with an ACE the same way Pi Slicer sends one: over the printer's LAN Mode, which has to be on. The printer then downloads the file from MonsterMate. The file has to use one filament; for more, use **Send only** and pick the slots on the printer's screen.
+
+## Sending a file from Pi Slicer
+
+The **Pi Slicer** tab lists what Pi Slicer has sliced. **Send to a printer** asks the printer for its state, then shows what that printer can do.
+
+- **The printer Pi Slicer is set up for** gets the full screen: ACE slot, leveling, flow calibration and drying. MonsterMate asks Pi Slicer to do these.
 - **Any other printer** gets a plain upload and start. Fill in *Takes files sliced for* in its settings with a part of the slicer's printer name (like `MX Pro`). Files sliced for another printer are refused.
 - **Drying** shares one warm box between all slots, so the limit is the lowest of Pi Slicer's presets for the filaments that are loaded. With PLA in one slot, that's 45°C.
 - Your last choices are remembered for each printer.
@@ -99,6 +119,9 @@ Python (FastAPI) and one plain web page, no build step.
 | `app/timelapse.py` | when to take a still, resuming after a restart, making the video |
 | `app/camera.py` | the camera relay and single stills |
 | `app/addons.py` | Pi Slicer and Spoolman |
+| `app/projects.py` | projects, stages, uploads, zips, and checking files off |
+| `app/gcode.py` | what a sliced file says about itself: time, grams, printer, picture |
+| `app/lan.py` | starting a project file over a Kobra's LAN Mode (a copy of Pi Slicer's `ace.py`) |
 | `app/sender.py` | the send screen's options, its checks, and sending |
 | `app/config.py` | every setting |
 | `app/main.py` | the web server and its API |
@@ -106,7 +129,7 @@ Python (FastAPI) and one plain web page, no build step.
 
 ### Tests
 
-They run the real app and real ffmpeg against a pretend printer, camera, Pi Slicer and Spoolman (`tests/fake_*.py`), so no printer is needed:
+They run the real app and real ffmpeg against a pretend printer (with its LAN Mode), camera, Pi Slicer and Spoolman (`tests/fake_*.py`), so no printer is needed:
 
 ```sh
 pip install -r requirements.txt pytest pillow python-multipart websockets

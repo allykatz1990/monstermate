@@ -1,0 +1,464 @@
+"""
+projects.py: sliced files from your computer, sorted into projects and stages.
+
+  data/projects/<project>/project.json       names, print times, what's printed
+  data/projects/<project>/files/<stage>/...  the G-code, in the folders you uploaded
+  data/projects/<project>/thumbs/<id>        each file's picture
+
+A "stage" is a folder: "batch one" in a zip becomes the stage "batch one". Two files
+with the same name in different stages are two different files.
+
+Files come in one by one or in a zip. Both are written to the disk as they arrive,
+never held in memory, and nothing starts if the disk would get too full.
+"""
+import asyncio
+import datetime
+import hashlib
+import json
+import pathlib
+import re
+import secrets
+import shutil
+import threading
+import time
+import zipfile
+
+from . import config, gcode
+
+ROOT = config.DATA_DIR / "projects"
+TMP = config.DATA_DIR / "tmp"                    # half-finished uploads; emptied on every start
+RUNNING = config.DATA_DIR / "running.json"       # {printer: file it is printing}, so a restart loses nothing
+ENDINGS = (".gcode", ".gco", ".g")
+CHUNK = 1 << 20
+
+_lock = threading.RLock()                        # one change at a time: unpacking runs in its own thread
+_all: dict[str, dict] = {}                       # project id -> project.json
+_running: dict[str, str] = {}
+work: dict[str, dict] = {}                       # project id -> {done, total, name, error, added, skipped} while unpacking
+
+
+class ProjectError(Exception):
+    """A problem worth showing as it is."""
+
+
+# --- loading and saving --------------------------------------------------------------
+
+def start() -> None:
+    """Read everything once. Called when the app starts."""
+    ROOT.mkdir(parents=True, exist_ok=True)
+    shutil.rmtree(TMP, ignore_errors=True)       # uploads cut off by a restart: they are simply sent again
+    TMP.mkdir(parents=True)
+    _all.clear()
+    for f in ROOT.glob("*/project.json"):
+        try:
+            _all[f.parent.name] = json.loads(f.read_text())
+        except (OSError, ValueError) as e:
+            print(f"Project {f.parent.name} can't be read: {e}")
+    _running.clear()
+    try:
+        _running.update(json.loads(RUNNING.read_text()))
+    except (OSError, ValueError):
+        pass
+
+
+def _write(path: pathlib.Path, data) -> None:
+    """Swap in a complete file, so a power cut can't leave half of one."""
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=1))
+    tmp.replace(path)
+
+
+def _save(pid: str) -> None:
+    _write(ROOT / pid / "project.json", _all[pid])
+
+
+def get(pid: str) -> dict:
+    if pid not in _all:
+        raise ProjectError("No such project")
+    return _all[pid]
+
+
+def file(pid: str, fid: str) -> dict:
+    f = get(pid)["files"].get(fid)
+    if not f:
+        raise ProjectError("No such file")
+    return f
+
+
+def disk(pid: str, f: dict) -> pathlib.Path:
+    """Where a file is. Stage and name were cleaned before they were stored."""
+    return ROOT / pid / "files" / f["stage"] / f["name"]
+
+
+def free_gb() -> float:
+    return shutil.disk_usage(config.DATA_DIR).free / 1e9
+
+
+def room_for(size: int) -> None:
+    """Refuse what would leave less than MIN_FREE_GB, the same margin the time lapse keeps."""
+    if size / 1e9 > free_gb() - config.MIN_FREE_GB:
+        raise ProjectError(f"That needs {size / 1e9:.1f} GB, and only {max(0, free_gb() - config.MIN_FREE_GB):.1f} GB can be used")
+
+
+# --- names and order ------------------------------------------------------------------------
+
+def _part(text: str) -> str:
+    """One folder or file name that is safe on this disk, otherwise as you named it."""
+    text = re.sub(r'[\x00-\x1f\x7f<>:"|?*]', "", text).strip()
+    if len(text.encode()) > 180:                 # disks stop at 255 bytes
+        stem, dot, end = text.rpartition(".")
+        text = (stem or text).encode()[:170].decode("utf-8", "ignore") + (dot + end if stem and len(end) < 8 else "")
+    return text
+
+
+def split(path: str) -> tuple[str, ...] | None:
+    """
+    'a\\b/c.gcode' -> ('a', 'b', 'c.gcode'). None for what isn't G-code. A path that
+    points outside its own folder is refused, and with it the whole upload: no
+    slicer or zip program makes one by accident.
+    """
+    path = path.replace("\\", "/")
+    raw = [p for p in path.split("/") if p not in ("", ".")]
+    if path.startswith("/") or ".." in (p.strip() for p in raw) or re.match(r"[A-Za-z]:", path):
+        raise ProjectError(f"Refused, because this path points outside its folder: {path[:100]}")
+    if not raw or not raw[-1].lower().endswith(ENDINGS) or raw[0] == "__MACOSX" or raw[-1].startswith("."):
+        return None
+    parts = tuple(_part(p) for p in raw)
+    return parts if all(p.strip(". ") for p in parts) else None
+
+
+def unwrap(paths: list[tuple[str, ...]], empty_project: bool) -> int:
+    """
+    How many outer folders to drop. A single folder around everything ("full/batch
+    one/...") is the project itself, not a stage. The exception: one plain folder of
+    files added to a project that already has some is a new stage and keeps its name.
+    """
+    n = 0
+    while paths and all(len(p) > n + 1 for p in paths) and len({p[n] for p in paths}) == 1 \
+            and (empty_project or any(len(p) > n + 2 for p in paths)):
+        n += 1
+    return n
+
+
+WORDS = {w: i for i, w in enumerate("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen "
+                                    "fifteen sixteen seventeen eighteen nineteen twenty".split())}
+
+
+def natural(text: str) -> list:
+    """Sort key: batch 0, batch one, batch two, batch three, batch 3.5, batch four, batch 10."""
+    out = []
+    for bit in re.findall(r"\d+(?:\.\d+)?|[a-z]+|[^a-z\d]+", text.lower()):
+        number = float(bit) if bit[0].isdigit() else WORDS.get(bit)
+        out.append((0, number, "") if number is not None else (1, 0, bit))
+    return out
+
+
+def title(name: str) -> str:
+    """'1229-2114-seat_plate(06)_PETG_0.2_8h59m16s.gcode' -> 'seat_plate(06)': Anycubic's extras taken off."""
+    t = re.sub(r"\.\w+$", "", name)
+    t = re.sub(r"^\d{4}-\d{4}-", "", t)
+    return re.sub(r"_[A-Za-z0-9+-]+_\d+(\.\d+)?_(\d+[dhms])+$", "", t) or name
+
+
+# --- what the page shows ------------------------------------------------------------------------
+
+def _totals(files) -> dict:
+    files = list(files)
+    left = [f for f in files if not f["printed"]]
+    return {"files": len(files), "printed": len(files) - len(left), "seconds_left": sum(f["seconds"] or 0 for f in left),
+            "grams_left": round(sum(f["grams"] or 0 for f in left)), "bytes": sum(f["size"] for f in files)}
+
+
+def _stages(p: dict) -> list[str]:
+    """In your own order where you set one, the rest sorted in after it."""
+    have = {f["stage"] for f in p["files"].values()}
+    mine = [s for s in p.get("order") or [] if s in have]
+    if not mine:
+        return sorted(have, key=natural)
+    return mine + sorted(have - set(mine), key=natural)
+
+
+def listing() -> list[dict]:
+    with _lock:
+        return [{"id": pid, "name": p["name"], **_totals(p["files"].values()), "work": work.get(pid)}
+                for pid, p in sorted(_all.items(), key=lambda x: natural(x[1]["name"]))]
+
+
+def detail(pid: str) -> dict:
+    with _lock:
+        p = get(pid)
+        stages = []
+        for s in _stages(p):
+            files = sorted(((fid, f) for fid, f in p["files"].items() if f["stage"] == s), key=lambda x: natural(title(x[1]["name"])))
+            stages.append({"name": s, **_totals(f for _, f in files),
+                           "items": [{"id": fid, "title": title(f["name"]), **{k: f.get(k) for k in (
+                               "name", "seconds", "grams", "material", "printed", "last", "thumb", "size")}} for fid, f in files]})
+        return {"id": pid, "name": p["name"], **_totals(p["files"].values()), "stages": stages, "work": work.get(pid)}
+
+
+# --- your changes ---------------------------------------------------------------------------------
+
+def create(name: str) -> str:
+    name = str(name or "").strip()[:80]
+    if not name:
+        raise ProjectError("Give the project a name")
+    with _lock:
+        base = pid = config.slug(name.lower())
+        n = 2
+        while pid in _all or (ROOT / pid).exists():
+            pid, n = f"{base}-{n}", n + 1
+        (ROOT / pid / "files").mkdir(parents=True)
+        (ROOT / pid / "thumbs").mkdir()
+        _all[pid] = {"name": name, "created": _now(), "order": [], "files": {}}
+        _save(pid)
+        return pid
+
+
+def set_printed(pid: str, fid: str, on: bool) -> None:
+    with _lock:
+        file(pid, fid)["printed"] = {"at": _now(), "how": "you"} if on else None
+        _save(pid)
+
+
+def move_stage(pid: str, stage: str, by: int) -> None:
+    with _lock:
+        order = _stages(get(pid))
+        if stage not in order:
+            raise ProjectError("No such stage")
+        i = order.index(stage)
+        order.insert(max(0, i + by), order.pop(i))
+        _all[pid]["order"] = order
+        _save(pid)
+
+
+def remove(pid: str, fid: str | None) -> None:
+    """Delete one file, or the whole project when no file is given."""
+    with _lock:
+        if fid is None:
+            get(pid)
+            if pid in work and not work[pid].get("finished"):
+                raise ProjectError("Wait until its zip is unpacked")
+            del _all[pid]
+            work.pop(pid, None)
+            shutil.rmtree(ROOT / pid)
+            return
+        f = file(pid, fid)
+        del _all[pid]["files"][fid]
+        _save(pid)
+        disk(pid, f).unlink(missing_ok=True)
+        (ROOT / pid / "thumbs" / fid).unlink(missing_ok=True)
+
+
+def _now() -> str:
+    return datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+# --- files coming in ----------------------------------------------------------------------------------
+
+def _at(pid: str, stage: str, name: str):
+    return next(((fid, f) for fid, f in get(pid)["files"].items() if (f["stage"], f["name"]) == (stage, name)), (None, None))
+
+
+def plan(pid: str, sent: list[dict]) -> list[dict]:
+    """
+    Before a folder is uploaded: where each file goes, and which are here already.
+    sent: [{path, size}]. Answers one {path, skip} each, path being the new place or None.
+    """
+    paths = [split(str(x["path"])) for x in sent]
+    with _lock:
+        n = unwrap([p for p in paths if p], not get(pid)["files"])
+        out = []
+        for x, p in zip(sent, paths):
+            p = p and p[n:]
+            old = _at(pid, "/".join(p[:-1]), p[-1])[1] if p else None
+            out.append({"path": "/".join(p) if p else None, "skip": not p or bool(old and old["size"] == int(x["size"]))})
+    room_for(sum(int(x["size"]) for x, o in zip(sent, out) if not o["skip"]))
+    return out
+
+
+class Incoming:
+    """One file on its way in: write(chunk) as often as needed, then keep() or drop()."""
+
+    def __init__(self):
+        self.path = TMP / secrets.token_hex(8)
+        self.out = open(self.path, "wb")
+        self.md5, self.tools, self.size = hashlib.md5(), gcode.Tools(), 0
+
+    def write(self, chunk: bytes):
+        self.out.write(chunk)
+        self.md5.update(chunk)
+        self.tools.feed(chunk)
+        self.size += len(chunk)
+
+    def drop(self):
+        self.out.close()
+        self.path.unlink(missing_ok=True)
+
+    def keep(self, pid: str, parts: tuple[str, ...]) -> bool:
+        """Move it into the project. False if exactly this file was there already."""
+        self.out.close()
+        stage, name, md5 = "/".join(parts[:-1]), parts[-1], self.md5.hexdigest()
+        with _lock:
+            fid, old = _at(pid, stage, name)
+            if old and old["md5"] == md5:
+                self.drop()
+                return False
+        info, picture = gcode.read(self.path, self.tools.seen)
+        with _lock:
+            get(pid)                              # it may have been deleted meanwhile
+            fid = fid or secrets.token_hex(5)
+            # A changed file under an old name was sliced again: it hasn't been printed yet.
+            f = {"stage": stage, "name": name, "size": self.size, "md5": md5, "added": _now(), "printed": None,
+                 "last": None, "remote": None, "thumb": bool(picture), **info}
+            to = disk(pid, f)
+            to.parent.mkdir(parents=True, exist_ok=True)
+            self.path.replace(to)
+            if picture:
+                (ROOT / pid / "thumbs" / fid).write_bytes(picture)
+            _all[pid]["files"][fid] = f
+            _save(pid)
+        return True
+
+
+async def receive(stream, pid: str, path: str, size: int) -> bool:
+    """One file, straight from the browser to the disk."""
+    parts = split(path)
+    if not parts:
+        raise ProjectError("Only G-code files can be added")
+    get(pid)
+    room_for(size)
+    inc = Incoming()
+    try:
+        async for chunk in stream:
+            inc.write(chunk)
+        if inc.size != size:
+            raise ProjectError("The upload was cut off. Add it again.")
+        return await asyncio.to_thread(inc.keep, pid, parts)
+    except BaseException:
+        inc.drop()
+        raise
+
+
+async def receive_zip(stream, pid: str, size: int) -> None:
+    """Save the zip, then unpack it in the background. work[pid] tells how far it is."""
+    get(pid)
+    if pid in work and not work[pid].get("finished"):
+        raise ProjectError("Another zip is still being unpacked")
+    room_for(size)
+    path = TMP / (secrets.token_hex(8) + ".zip")
+    try:
+        got = 0
+        with open(path, "wb") as f:
+            async for chunk in stream:
+                f.write(chunk)
+                got += len(chunk)
+        if got != size:
+            raise ProjectError("The upload was cut off. Add it again.")
+        names = await asyncio.to_thread(_look_into, path, pid)
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
+    work[pid] = {"done": 0, "total": len(names), "name": "", "added": 0, "skipped": 0, "error": "", "finished": False}
+    task = asyncio.create_task(asyncio.to_thread(_unpack, path, pid, names))
+    _tasks.add(task)                              # keeps the task alive; Python only holds tasks weakly
+    task.add_done_callback(_tasks.discard)
+
+
+_tasks: set = set()
+
+
+def _look_into(path: pathlib.Path, pid: str) -> list[tuple[str, tuple[str, ...]]]:
+    """Check the whole zip before anything is unpacked: paths, contents and space."""
+    try:
+        with zipfile.ZipFile(path) as z:
+            infos = [(i, split(i.filename)) for i in z.infolist() if not i.is_dir()]
+    except (zipfile.BadZipFile, OSError, ValueError):
+        raise ProjectError("That isn't a zip file, or it's damaged")
+    infos = [(i, p) for i, p in infos if p]
+    if not infos:
+        raise ProjectError("There are no G-code files in that zip")
+    if any(i.flag_bits & 1 for i, _ in infos):
+        raise ProjectError("That zip has a password. Make one without.")
+    room_for(sum(i.file_size for i, _ in infos))
+    n = unwrap([p for _, p in infos], not get(pid)["files"])
+    return [(i.filename, p[n:]) for i, p in infos]
+
+
+def _unpack(path: pathlib.Path, pid: str, names: list) -> None:
+    """In a thread. Python reads no more of an entry than the size checked above, so a rigged zip can't fill the disk."""
+    w = work[pid]
+    try:
+        with zipfile.ZipFile(path) as z:
+            for name, parts in names:
+                w["name"] = title(parts[-1])
+                inc = Incoming()
+                try:
+                    with z.open(name) as src:
+                        while chunk := src.read(CHUNK):
+                            inc.write(chunk)
+                            time.sleep(0.001)     # leaves the camera and the time lapse their turn
+                    w["added" if inc.keep(pid, parts) else "skipped"] += 1
+                except BaseException:
+                    inc.drop()
+                    raise
+                w["done"] += 1
+    except NotImplementedError:                   # Windows packs files over 2 GB in a way Python can't read
+        w["error"] = "This zip uses a packing method that can't be read here. Use \"Add a folder\" instead."
+    except (zipfile.BadZipFile, EOFError, OSError, RuntimeError, ValueError, ProjectError) as e:
+        w["error"] = f"Stopped at {w['name']}: {e}. The files before it are here; add the zip again for the rest."
+    finally:
+        path.unlink(missing_ok=True)
+        w["finished"] = True
+
+
+# --- which file is on which printer ---------------------------------------------------------------------
+
+def remote_name(pid: str, fid: str) -> str:
+    """
+    The name a file gets on the printer: its stage and title, in plain letters. It's
+    unique over all projects, because that name is how a finished print finds its
+    file again (follow), and so equal names in two stages don't overwrite each other.
+    """
+    with _lock:
+        f = file(pid, fid)
+        if not f.get("remote"):
+            taken = {x.get("remote") for p in _all.values() for x in p["files"].values()}
+            stem = config.slug("_".join(x for x in (f["stage"].replace("/", "_"), title(f["name"])) if x), 80)
+            name, n = f"{stem}.gcode", 2
+            while name in taken:
+                name, n = f"{stem}-{n}.gcode", n + 1
+            f["remote"] = name
+            _save(pid)
+        return f["remote"]
+
+
+def follow(printer_id: str, st: dict) -> None:
+    """
+    Called with every state a printer reports. A file is checked off only when the
+    printer was seen printing it and then says "complete". Cancelled and failed
+    prints leave it open, and so does anything unclear.
+    """
+    if not st.get("online") or not st.get("ready"):
+        return                                    # no answer is no ending
+    name = pathlib.PurePosixPath(st.get("file") or "").name
+    run = _running.get(printer_id)
+    if st["state"] in ("printing", "paused"):
+        if name and name != run:
+            _running[printer_id] = name
+            _write(RUNNING, _running)
+        return
+    if not run:
+        return
+    del _running[printer_id]
+    _write(RUNNING, _running)
+    if name not in ("", run):
+        return
+    with _lock:
+        for pid, p in _all.items():
+            for f in p["files"].values():
+                if f.get("remote") == run:
+                    if st["state"] == "complete":
+                        f["printed"], f["last"] = {"at": _now(), "how": "printer"}, None
+                    elif st["state"] in ("cancelled", "error"):
+                        f["last"] = {"at": _now(), "result": "cancelled" if st["state"] == "cancelled" else "failed"}
+                    _save(pid)
