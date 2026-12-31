@@ -166,8 +166,9 @@ async function sendScreen(what, printer, box) {
         <div class="dim" style="grid-column:1/-1">${asPrint ? "The time is the length of this print. " : ""}${d.why ? `The limit is ${d.max}°C because ${esc(d.why)}, and all slots share the heat.` : ""}</div></div>`;
     }
   }
+  const hold = `The print starts ${s.wait} seconds after you press Send and print, so the charging can turn down first.`;
   h += tick("bed_clear", "<b>The bed is clear</b>", false) + `<div class="btns"><button class="b main go" disabled>Send and print</button><button class="b only">Send only</button></div>`;
-  o.innerHTML = h + (s.wait ? `<div class="dim hold" style="margin-top:10px">The print starts ${s.wait} seconds after you press Send and print, so the charging can turn down first.</div>` : ""); closeButton(box);
+  o.innerHTML = h + (s.wait ? `<div class="dim hold" style="margin-top:10px">${hold}</div>` : ""); closeButton(box);
   const get = (k) => $(`[data-o="${k}"]`, o), on = (k) => !!(get(k) || {}).checked;
   const check = () => {
     const slot = get("slot"), t = slot && s.slots.find((x) => String(x.index) === slot.value), warn = [];
@@ -187,7 +188,10 @@ async function sendScreen(what, printer, box) {
         slot: slot && slot.value !== "" ? +slot.value : null,
         dry: on("dry") ? { temp: +get("temp").value, minutes, as_print: minutes === s.print_minutes } : null });
       o.innerHTML = `<div class="note go">${esc(r.message)}</div>${r.dry_error ? `<div class="note bad">${esc(r.dry_error)}</div>` : ""}`; closeButton(box);
-    } catch (e) { toast(e.message); buttons.forEach((b) => { b.disabled = false; }); check(); }
+    } catch (e) {
+      toast(e.message); buttons.forEach((b) => { b.disabled = false; }); check();
+      if (s.wait && $(".hold", o)) $(".hold", o).textContent = hold;
+    }
   };
   $(".go", o).onclick = () => post(true);
   $(".only", o).onclick = () => post(false);
