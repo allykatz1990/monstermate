@@ -1,7 +1,9 @@
 """Projects: zips, folders, stages, what's left, printing from an ACE slot, and checking files off."""
+import http.server
 import io
 import pathlib
 import sys
+import threading
 import time
 import zipfile
 
@@ -273,3 +275,29 @@ def test_wrong_printer_and_several_filaments(send_rig):
     wait_for(lambda: send_rig.printer()["ace"])
     assert "more than one filament" in send_rig.app.get(url(send_rig, "a")).json()["no_start"]
     assert "more than one filament" in send_rig.app.post(url(send_rig, "a"), json=GO).json()["detail"]
+
+
+def test_a_project_file_waits_for_the_house_too(boat):
+    """The way a boat plate starts: over LAN Mode, leveling first. The call has to come before the start command."""
+    seen = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            seen.append([m["action"] for m in boat.lan.get("/fake/got").json()["got"]].count("start"))
+            self.send_response(200)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *_):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    s = boat.app.get("/api/settings").json()
+    boat.app.post("/api/settings", json={**s, "before_start_url": f"http://127.0.0.1:{server.server_port}/api/webhook/x"})
+    wait_for(lambda: boat.printer()["ace"], what="the ACE after saving")
+    began = time.time()
+    r = boat.app.post(url(boat, "batch one"), json={**GO, "dry": None})
+    server.shutdown()
+    assert r.status_code == 200 and time.time() - began >= 1, r.text
+    assert seen == [0, 0] and [m["action"] for m in boat.lan.get("/fake/got").json()["got"]].count("start") == 1

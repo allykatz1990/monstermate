@@ -20,6 +20,11 @@ Three ways to send:
   3. Everything else: a plain Moonraker upload (and start). No extra options,
      because there the slicer profile's start G-code decides about leveling.
 1 and 2 share their checks and their screen; only the class that talks differs.
+
+Before any of them starts a print, _warn_house() can tell another system that a big
+load is coming, so an off-grid battery charger can make room for the bed heater. It has
+to happen here and not in the G-code: with leveling on, a Kobra S1 heats its bed on the
+start command itself, before it reads the first line of the file.
 """
 import asyncio
 import json
@@ -223,7 +228,7 @@ async def options(w, slicer: PiSlicer, spoolman: Spoolman, job_id: str) -> dict:
     status = await w.printer.status()
     stats = job.get("stats") or {}
     out = {"file": job.get("gcode"), "machine": job.get("machine"), "grams": stats.get("grams"),
-           "refused": refusal(w, status) or wrong_printer(w, job, own), "kobra": False, "saved": choices(w.cfg["id"])}
+           "refused": refusal(w, status) or wrong_printer(w, job, own), "kobra": False, "saved": choices(w.cfg["id"]), "wait": _wait_s()}
     if own and (await slicer.get("/api/features")).get("kobra_s1"):
         out.update(await _kobra_options(w, spoolman, ViaPiSlicer(slicer, job_id), await slicer.material(job.get("filament") or ""),
                                         (job.get("spool") or {}).get("id"), stats.get("seconds")))
@@ -235,7 +240,7 @@ async def file_options(w, only_one: bool, spoolman: Spoolman, pid: str, fid: str
     f = projects.file(pid, fid)
     status = await w.printer.status(ace=True)       # asked now: right after a start, w.ace isn't known yet
     out = {"file": f["name"], "machine": f["machine"], "grams": f["grams"],
-           "refused": refusal(w, status) or wrong_machine(w, f, only_one), "kobra": False, "saved": choices(w.cfg["id"])}
+           "refused": refusal(w, status) or wrong_machine(w, f, only_one), "kobra": False, "saved": choices(w.cfg["id"]), "wait": _wait_s()}
     if (status.get("ace") or w.ace) and not out["refused"]:
         out.update(await _kobra_options(w, spoolman, ViaLan(w, pid, fid), f["material"], None, f["seconds"]))
         if f["filaments"] != 1:
@@ -282,6 +287,44 @@ async def _kobra_options(w, spoolman: Spoolman, via, material: str, wanted, seco
 
 # --- sending ---------------------------------------------------------------------------
 
+async def _tell(url: str) -> bool:
+    """One empty POST, what a Home Assistant webhook expects. Whether it got there."""
+    try:
+        async with httpx.AsyncClient(timeout=4, trust_env=False) as c:
+            return (await c.post(url)).is_success
+    except httpx.HTTPError:
+        return False
+
+
+async def _warn_house(w) -> str:
+    """
+    Call right before a print starts. Tells the address from Settings that the bed is
+    about to heat, and gives it BEFORE_START_WAIT seconds. Returns a sentence for the
+    page, or ''. A house that doesn't answer never stops a print.
+
+    It's told twice, before and after the wait. Home Assistant holds the charger down
+    for a fixed time counted from the last call, and after the start command the printer
+    still has to fetch the file before it shows up there as printing.
+    """
+    url = config.load()["before_start_url"]
+    if not url:
+        return ""
+    if not await _tell(url):
+        return "The \"before a print starts\" address didn't answer, so it started without waiting."
+    await asyncio.sleep(config.BEFORE_START_WAIT)
+    # Someone may have used the printer's own screen in the meantime.
+    problem = refusal(w, await w.printer.status())
+    if problem:
+        raise AddonError(problem)
+    await _tell(url)
+    return ""
+
+
+def _wait_s() -> int:
+    """For the send screen: how long the start is held back. 0 if nobody is told."""
+    return round(config.BEFORE_START_WAIT) if config.load()["before_start_url"] else 0
+
+
 def _first_checks(w, want: dict) -> bool:
     """What every send starts with. Returns whether the print should start."""
     if w.sending.locked():
@@ -306,9 +349,10 @@ async def send(w, slicer: PiSlicer, job_id: str, want: dict) -> dict:
             await slicer.post(f"/api/jobs/{job_id}/send", {"start": False})
             return {"message": "The file is on the printer"}
         if not (await slicer.get("/api/features")).get("kobra_s1"):
+            note = await _warn_house(w)
             w.hold_until = time.time() + HOLD
             await slicer.post(f"/api/jobs/{job_id}/send", {"start": True})
-            return {"message": "Sent. The print is starting."}
+            return {"message": " ".join(x for x in ("Sent. The print is starting.", note) if x)}
         return await _kobra(w, ViaPiSlicer(slicer, job_id), want)
 
 
@@ -359,6 +403,7 @@ async def _kobra(w, via, want: dict) -> dict:
         if not MIN_MINUTES <= minutes <= MAX_MINUTES:
             raise AddonError("Drying has to be between half an hour and 24 hours")
 
+    note = await _warn_house(w)
     # From here the printer may start, even if the answer gets lost on the way.
     w.hold_until = time.time() + HOLD
     try:
@@ -370,6 +415,8 @@ async def _kobra(w, via, want: dict) -> dict:
         raise
     said = ["Sent. " + (f"It prints from slot {slot['index'] + 1}" if slot else "It prints with what's loaded")
             + (", after " + " and ".join(x for x in (level and "leveling the bed", flow and "flow calibration") if x) if level or flow else "") + "."]
+    if note:
+        said.append(note)
     out = {}
     save = {"level": level, "flow": flow, "dry": bool(dry)}
     if dry:
@@ -399,7 +446,9 @@ async def _fetch_and_send(w, slicer: PiSlicer, job: dict, start: bool) -> dict:
 
 async def _upload(w, path, name: str, start: bool) -> dict:
     """To a Moonraker printer, the way any slicer does."""
+    note = ""
     if start:
+        note = await _warn_house(w)
         w.hold_until = time.time() + HOLD
     try:
         with open(path, "rb") as f:
@@ -412,4 +461,4 @@ async def _upload(w, path, name: str, start: bool) -> dict:
     if start and not started:
         w.hold_until = 0
         raise AddonError("The file is on the printer, but it didn't start printing")
-    return {"message": "Sent. The print is starting." if start else "The file is on the printer"}
+    return {"message": " ".join(x for x in ("Sent. The print is starting.", note) if x) if start else "The file is on the printer"}

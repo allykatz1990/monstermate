@@ -104,6 +104,19 @@ Leveling and drying have been used on a real Kobra S1 through Pi Slicer. Flow ca
 
 Pi Slicer (port 8090) and Spoolman (port 7912) on the same machine are found on the first start. Otherwise, set their addresses on the **Settings** page.
 
+## Off-grid: make room for the bed heater
+
+A Kobra S1 draws about 1,200 W while the bed heats. On a generator that is also charging batteries, that can be too much at once. MonsterMate can tell Home Assistant that a print is coming, wait 15 seconds, and only then start it:
+
+1. In Home Assistant, make an automation with a **Webhook** trigger (POST, local network only) that turns your charger down for a while.
+2. Put the webhook's address in **Settings > Tell this address before a print starts**.
+
+- It works for every print started from MonsterMate, with leveling on or off. A pause in the G-code doesn't help with leveling on: the printer heats the bed on the start command, before it reads the file.
+- The address is called twice, before and after the wait, so a hold of 30 seconds also covers the time the printer needs to fetch the file.
+- If it doesn't answer within 4 seconds, the print starts anyway and the page says so. Home Assistant also answers "fine" to a webhook it doesn't know, so check once that your automation really runs.
+- Prints started on the printer's screen, or from another program, don't go through MonsterMate and aren't covered.
+- The wait is `BEFORE_START_WAIT` in `.env`.
+
 ## Security
 
 There is no login. Keep it on your home network or a private VPN such as Tailscale, and don't open it to the internet. API keys and the Pi Slicer password are stored in `data/config.json`, readable only by your user, and never sent back to the page.

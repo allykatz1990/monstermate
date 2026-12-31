@@ -9,7 +9,9 @@ There are two kinds:
 
 config.json is created on the first start from PRINTER_URL, CAMERA_STREAM_URL and
 the other *_URL variables, so install.sh can ask a few questions and be done.
-After that the file wins and those variables are ignored.
+After that the file wins and those variables are ignored. BEFORE_START_URL is the one
+exception: a config.json from before 0.4.0 has no such setting, so there it still counts
+until the Settings page is saved.
 """
 import json
 import os
@@ -54,6 +56,12 @@ VIDEO_HEIGHT = int(_num("TIMELAPSE_HEIGHT", 1080))
 # never fill the Pi.
 MIN_FREE_GB = _num("TIMELAPSE_MIN_FREE_GB", 5)
 
+# --- Before a print starts ----------------------------------------------------------
+# Seconds between telling BEFORE_START_URL that a print is coming and starting it.
+# An off-grid charger needs about 7 s to turn down, and up to twice that when it's
+# still busy with an earlier command (sender.py, _warn_house).
+BEFORE_START_WAIT = min(60, max(0, _num("BEFORE_START_WAIT", 15)))
+
 _lock = threading.Lock()
 _cache: dict | None = None
 
@@ -89,7 +97,8 @@ def _first_config() -> dict:
         })
     return {"printers": printers,
             "spoolman_url": os.getenv("SPOOLMAN_URL", ""),
-            "pislicer_url": os.getenv("PISLICER_URL", "")}
+            "pislicer_url": os.getenv("PISLICER_URL", ""),
+            "before_start_url": os.getenv("BEFORE_START_URL", "")}
 
 
 def validate(raw: dict) -> dict:
@@ -116,7 +125,7 @@ def validate(raw: dict) -> dict:
             # for a printer with this in its name can be sent here (sender.py).
             "accepts": str(p.get("accepts") or "").strip()[:60],
         })
-    for k in ("spoolman_url", "pislicer_url"):
+    for k in ("spoolman_url", "pislicer_url", "before_start_url"):
         out[k] = clean_url(raw.get(k))
     out["pislicer_password"] = str(raw.get("pislicer_password") or "")
     out["looked_around"] = bool(raw.get("looked_around"))      # add-ons were searched for once (addons.py)
@@ -139,7 +148,7 @@ def load() -> dict:
             DATA_DIR.mkdir(parents=True, exist_ok=True)
             TIMELAPSE_DIR.mkdir(parents=True, exist_ok=True)
             if CONFIG_FILE.exists():
-                _cache = validate(json.loads(CONFIG_FILE.read_text()))
+                _cache = validate({"before_start_url": os.getenv("BEFORE_START_URL", ""), **json.loads(CONFIG_FILE.read_text())})
             else:
                 _cache = validate(_first_config())
                 _write(_cache)

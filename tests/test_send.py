@@ -1,8 +1,11 @@
 """ACE slots, spools and the send screen, against a pretend Kobra S1, Klipper printer, Pi Slicer and Spoolman."""
+import http.server
+import json
 import threading
 import time
 
 import httpx
+import pytest
 from conftest import APP, wait_for
 
 URL = "/api/send/kobra-s1/job1"
@@ -149,3 +152,102 @@ def test_ace_is_asked_gently(send_rig):
     time.sleep(1)
     new = send_rig.prn.get("/fake/calls").json()["calls"][len(calls):]
     assert {c[2] for c in new} == {"/printer/objects/query"} and send_rig.prn.get("/fake/calls").json()["sockets"] == 0
+
+
+# --- telling the house before a print starts --------------------------------------------
+
+class House:
+    """A pretend Home Assistant webhook. Notes when it was called and what the printer had been sent by then."""
+
+    def __init__(self, look):
+        house, self.calls, self.on_call = self, [], None
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                house.calls.append((time.time(), self.path, look()))
+                if house.on_call:
+                    house.on_call()
+                self.send_response(200)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *_):
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_port}/api/webhook/print-coming"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+def tell(rig, url):
+    s = rig.app.get("/api/settings").json()
+    r = rig.app.post("/api/settings", json={**s, "before_start_url": url})
+    assert r.status_code == 200, r.text
+    wait_for(lambda: rig.printer()["ace"], what="the ACE after saving")
+
+
+@pytest.fixture
+def house(send_rig):
+    h = House(lambda: len(sent(send_rig)["sent"]))
+    tell(send_rig, h.url)
+    yield h
+    h.close()
+
+
+def test_the_house_is_told_and_gets_its_time_before_the_start(send_rig, house):
+    assert send_rig.app.get(URL).json()["wait"] == 1                                    # shown on the send screen
+    r = send_rig.app.post(URL, json=GO)
+    assert r.status_code == 200 and "didn't answer" not in r.json()["message"], r.text
+    assert [c[1:] for c in house.calls] == [("/api/webhook/print-coming", 0)] * 2       # both calls before anything was sent
+    assert house.calls[1][0] - house.calls[0][0] >= 1 and len(sent(send_rig)["sent"]) == 1
+
+
+def test_sending_without_starting_tells_nobody(send_rig, house):
+    assert send_rig.app.post(URL, json={**GO, "start": False}).status_code == 200
+    refused(send_rig.app.post(URL, json={**GO, "bed_clear": False}), "bed is clear")
+    refused(send_rig.app.post(URL, json={**GO, "slot": 2}), "Pick an ACE slot")
+    assert house.calls == []
+
+
+def test_a_plain_printer_waits_too(send_rig, house):
+    s = send_rig.app.get("/api/settings").json()
+    s["printers"][1]["accepts"] = "Kobra"
+    send_rig.app.post("/api/settings", json=s)
+    wait_for(lambda: send_rig.app.get("/api/state").json()["printers"][1]["online"])
+    r = send_rig.app.post("/api/send/big-one/job1", json={"start": True, "bed_clear": True})
+    assert r.status_code == 200 and len(house.calls) == 2, r.text
+
+
+def test_a_silent_house_never_stops_a_print(send_rig, house):
+    house.close()
+    began = time.time()
+    r = send_rig.app.post(URL, json=GO)
+    assert r.status_code == 200 and "started without waiting" in r.json()["message"], r.text
+    assert time.time() - began < 6 and len(sent(send_rig)["sent"]) == 1
+
+
+def test_a_printer_that_got_busy_during_the_wait_is_left_alone(send_rig, house):
+    house.on_call = lambda: send_rig.set(print_stats={"state": "printing"})
+    refused(send_rig.app.post(URL, json=GO), "busy")
+    assert len(house.calls) == 1 and sent(send_rig)["sent"] == []
+    house.on_call = None
+    send_rig.ends("standby")                                                            # nothing was started, so no two-minute pause
+    assert send_rig.app.post(URL, json=GO).status_code == 200
+
+
+def test_the_address_can_come_from_env_and_be_cleared(send_rig, house):
+    path = send_rig.data / "config.json"
+    send_rig.stop("app")
+    cfg = json.loads(path.read_text())
+    del cfg["before_start_url"]                                                         # as 0.3.0 left it
+    path.write_text(json.dumps(cfg))
+    send_rig.start_app(BEFORE_START_URL=house.url)
+    assert send_rig.app.get("/api/settings").json()["before_start_url"] == house.url
+    tell(send_rig, "")
+    send_rig.stop("app")
+    send_rig.start_app(BEFORE_START_URL=house.url)                                      # cleared on the page stays cleared
+    assert send_rig.app.get("/api/settings").json()["before_start_url"] == ""

@@ -167,7 +167,7 @@ async function sendScreen(what, printer, box) {
     }
   }
   h += tick("bed_clear", "<b>The bed is clear</b>", false) + `<div class="btns"><button class="b main go" disabled>Send and print</button><button class="b only">Send only</button></div>`;
-  o.innerHTML = h; closeButton(box);
+  o.innerHTML = h + (s.wait ? `<div class="dim hold" style="margin-top:10px">The print starts ${s.wait} seconds after you press Send and print, so the charging can turn down first.</div>` : ""); closeButton(box);
   const get = (k) => $(`[data-o="${k}"]`, o), on = (k) => !!(get(k) || {}).checked;
   const check = () => {
     const slot = get("slot"), t = slot && s.slots.find((x) => String(x.index) === slot.value), warn = [];
@@ -180,6 +180,7 @@ async function sendScreen(what, printer, box) {
   o.oninput = check; check();
   const post = async (start) => {
     const buttons = o.querySelectorAll("button"); buttons.forEach((b) => { b.disabled = true; });
+    if (start && s.wait) $(".hold", o).innerHTML = `<b>Waiting ${s.wait} seconds for the charging to turn down. Then the print starts.</b>`;
     const slot = get("slot"), minutes = d && !d.already ? Math.round(+get("hours").value * 60) : 0;
     try {
       const r = await api(`/api/send/${printer}/${what}`, { start, bed_clear: on("bed_clear"), level: on("level"), flow: on("flow"),
@@ -384,7 +385,8 @@ async function drawSettings() {
   box.innerHTML = `<div id="plist" style="display:grid;gap:16px"></div><div class="btns"><button class="b" id="addp">Add a printer</button></div>
     <div class="card addons"><h2>Add-ons</h2>${field("pislicer_url", "Pi Slicer address", s.pislicer_url, "http://localhost:8090")}
       <label>Pi Slicer password (only if you set one)<input type="password" data-k="pislicer_password" value="${esc(s.pislicer_password)}" autocomplete="off"></label>
-      ${field("spoolman_url", "Spoolman address", s.spoolman_url, "http://localhost:7912")}</div>
+      ${field("spoolman_url", "Spoolman address", s.spoolman_url, "http://localhost:7912")}
+      ${field("before_start_url", "Tell this address before a print starts (a Home Assistant webhook, optional)", s.before_start_url, "http://192.168.1.10:8123/api/webhook/...")}</div>
     <div class="btns"><button class="b main" id="save">Save</button></div>`;
   $("#plist").append(...s.printers.map(printerForm));
   $("#addp").onclick = () => $("#plist").append(printerForm({}));
