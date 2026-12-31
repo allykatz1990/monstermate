@@ -301,3 +301,77 @@ def test_a_project_file_waits_for_the_house_too(boat):
     server.shutdown()
     assert r.status_code == 200 and time.time() - began >= 1, r.text
     assert seen == [0, 0] and [m["action"] for m in boat.lan.get("/fake/got").json()["got"]].count("start") == 1
+
+
+# --- names ------------------------------------------------------------------------------
+
+def on_plate(*names, comments=False, **kw):
+    """A plate that lists its objects, the way Orca-family slicers do."""
+    if comments:
+        lines = b"".join(f"; printing object {n} id:{i} copy {c}\nG1 X2\n; stop printing object {n} id:{i} copy {c}\n".encode() for _ in range(3) for i, c, n in names)
+        return plate(fill=300_000, **kw) + lines                     # past the part that is read first
+    return b"".join(f"EXCLUDE_OBJECT_DEFINE NAME={n} CENTER=1,1 POLYGON=[[0,0],[1,0],[1,1]]\n".encode() for n in names) + plate(**kw)
+
+
+def test_which_parts_are_on_a_plate(tmp_path):
+    p = tmp_path / "a.gcode"
+    p.write_bytes(on_plate("lid_1.stl_id_0_copy_0", "hull_2.STL_id_1_copy_0", "hull_2.STL_id_1_copy_1", "'bow_stl_id_2_copy_0'", "Wipe_Tower_id_9_copy_0"))
+    assert gcode.parts(p) == {"lid_1": 1, "hull_2": 2, "bow": 1}
+    p.write_bytes(on_plate((0, 0, "deck 1.stl"), (1, 0, "rail.stl"), (1, 1, "rail.stl"), comments=True))
+    assert gcode.parts(p) == {"deck 1": 1, "rail": 2}
+    p.write_bytes(plate())
+    assert gcode.parts(p) == {}
+    make = lambda name, parts: projects._from_parts({"name": name, "parts": parts})
+    assert make("1229-2053-lid_1_plate(02)_PETG_0.2_11h51m7s.gcode", {"lid_1": 1, "hull_10": 1, "hull_3": 2}) == "Plate 2: hull_3 x2, hull_10, lid_1"
+    assert make("box.gcode", {"box": 1}) == "box" and make("box.gcode", {}) == ""
+    long = make("x_plate(3).gcode", {f"a_rather_long_part_{i}": 1 for i in range(30)})
+    assert len(long) <= projects.MAX_LABEL and long.endswith(" more")
+
+
+LID = "batch one/1230-1400-lid_1_plate({:02})_PETG_0.2_11h51m7s.gcode"
+PLATES = {LID.format(11): on_plate("lid_1.stl_id_0_copy_0", "hull_3.stl_id_1_copy_0"),
+          LID.format(9): on_plate("lid_1.stl_id_0_copy_0", "hull_4.stl_id_1_copy_0"),
+          "batch one/mystery.gcode": plate()}
+
+
+def test_rename_by_hand_and_by_parts(send_rig):
+    pid = new(send_rig)
+    add_zip(send_rig, pid, PLATES)
+    at = lambda: {i["slicer_title"]: i for i in items(send_rig, pid)["batch one"]}
+    base = f"/api/projects/{pid}/files/"
+    eleven, nine, mystery = (at()[k]["id"] for k in ("lid_1_plate(11)", "lid_1_plate(09)", "mystery"))
+    assert send_rig.app.get(f"{base}{eleven}/parts").json() == {"title": "Plate 11: hull_3, lid_1"}
+    assert at()["lid_1_plate(11)"]["title"] == "lid_1_plate(11)"                              # a suggestion changes nothing
+    r = send_rig.app.get(f"{base}{mystery}/parts")
+    assert r.status_code == 409 and "doesn't say" in r.json()["detail"]
+    send_rig.app.post(f"{base}{nine}/name", json={"title": "  My <b>plate</b>\n nine "}).raise_for_status()
+    assert at()["lid_1_plate(09)"]["title"] == "My <b>plate</b>  nine"
+    assert send_rig.app.post(f"/api/projects/{pid}/name-by-parts", json={}).json() == {"named": 1, "kept": 1, "unknown": 1}
+    assert [i["title"] for i in items(send_rig, pid)["batch one"]] == ["My <b>plate</b>  nine", "mystery", "Plate 11: hull_3, lid_1"]
+    send_rig.app.post(f"{base}{nine}/name", json={"title": ""})                                 # back to the slicer's
+    assert at()["lid_1_plate(09)"]["title"] == "lid_1_plate(09)"
+    send_rig.app.post(f"/api/projects/{pid}/name-by-parts", json={})
+    send_rig.stop("app", hard=True)
+    send_rig.start_app()
+    assert at()["lid_1_plate(09)"]["title"] == "Plate 9: hull_4, lid_1"
+    # sliced again: a name from the parts follows the new plate, your own stays
+    send_rig.app.post(f"{base}{eleven}/name", json={"title": "Keep me"})
+    add_zip(send_rig, pid, {LID.format(9): on_plate("lid_1.stl_id_0_copy_0", "hull_5.stl_id_1_copy_0"), LID.format(11): on_plate("other.stl_id_0_copy_0")})
+    assert at()["lid_1_plate(09)"]["title"] == "Plate 9: hull_5, lid_1" and at()["lid_1_plate(11)"]["title"] == "Keep me"
+
+
+def test_a_renamed_plate_is_still_checked_off(boat):
+    """Named before the first send, the printer sees the new name. Renamed during the print, its end still finds the file."""
+    add_zip(boat, boat.pid, PLATES)
+    boat.app.post(f"/api/projects/{boat.pid}/name-by-parts", json={})
+    f = next(i for i in items(boat, boat.pid)["batch one"] if i["title"] == "Plate 11: hull_3, lid_1")
+    u = f"/api/send/kobra-s1/file/{boat.pid}/{f['id']}"
+    assert boat.app.post(u, json={**GO, "dry": None}).status_code == 200
+    start = next(m["data"] for m in boat.lan.get("/fake/got").json()["got"] if m["action"] == "start")
+    assert start["filename"] == "batch-one_Plate-11-hull_3-lid_1.gcode"
+    wait_for(lambda: boat.printer()["state"] == "printing")
+    time.sleep(0.5)
+    boat.app.post(f"/api/projects/{boat.pid}/files/{f['id']}/name", json={"title": "Something else"})
+    boat.ends("complete")
+    done = lambda: next(i for i in items(boat, boat.pid)["batch one"] if i["id"] == f["id"])["printed"]
+    assert wait_for(done, what="the check mark")["how"] == "printer"

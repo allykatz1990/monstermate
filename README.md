@@ -84,6 +84,7 @@ Boat.zip
 - One folder around everything is taken as the project, not as a stage.
 - Stages are sorted like people do it: batch 0, one, two, three, 3.5, four. **Move up** and **Move down** change that.
 - Adding the same zip or folder again only brings in what's new. A file that was sliced again replaces the old one and is open again.
+- **Names:** a slicer names a plate after its first part, which hides the rest. **Rename** takes any name, or makes one from the parts on the plate, like `Plate 11: hull_3, lid_1`. **Name plates by their parts**, at the bottom of a project, does all of them at once and leaves the ones you named yourself. The file and the name of a plate the printer already got don't change.
 - **Checking off:** by hand, or by itself when the printer was seen printing that file and then reports it complete. A cancelled or failed print stays open. This works for prints started here, or with **Send only** and then on the printer's own screen.
 - Only G-code is taken from a zip. A zip with paths that point outside it is refused, and nothing is unpacked unless 5 GB of disk stays free (`TIMELAPSE_MIN_FREE_GB`).
 - The files are in `data/projects`. Deleting a project on the page deletes them there, never on your computer.

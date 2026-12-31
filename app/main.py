@@ -227,6 +227,22 @@ async def project_printed(pid: str, fid: str, request: Request):
     return {"ok": True}
 
 
+@app.get("/api/projects/{pid}/files/{fid}/parts")
+def project_parts(pid: str, fid: str):
+    return {"title": projects.suggest(pid, fid)}
+
+
+@app.post("/api/projects/{pid}/files/{fid}/name")
+async def project_file_name(pid: str, fid: str, request: Request):
+    projects.rename(pid, fid, (await request.json()).get("title"))
+    return {"ok": True}
+
+
+@app.post("/api/projects/{pid}/name-by-parts")
+def project_name_all(pid: str):
+    return projects.name_all(pid)
+
+
 @app.post("/api/projects/{pid}/files/{fid}/delete")
 def project_file_delete(pid: str, fid: str):
     projects.remove(pid, fid)

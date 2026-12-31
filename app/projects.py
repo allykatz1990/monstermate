@@ -160,6 +160,11 @@ def title(name: str) -> str:
     return re.sub(r"_[A-Za-z0-9+-]+_\d+(\.\d+)?_(\d+[dhms])+$", "", t) or name
 
 
+def shown(f: dict) -> str:
+    """What a file is called on the page: your own name for it, else the slicer's."""
+    return f.get("label") or title(f["name"])
+
+
 # --- what the page shows ------------------------------------------------------------------------
 
 def _totals(files) -> dict:
@@ -189,9 +194,9 @@ def detail(pid: str) -> dict:
         p = get(pid)
         stages = []
         for s in _stages(p):
-            files = sorted(((fid, f) for fid, f in p["files"].items() if f["stage"] == s), key=lambda x: natural(title(x[1]["name"])))
+            files = sorted(((fid, f) for fid, f in p["files"].items() if f["stage"] == s), key=lambda x: natural(shown(x[1])))
             stages.append({"name": s, **_totals(f for _, f in files),
-                           "items": [{"id": fid, "title": title(f["name"]), **{k: f.get(k) for k in (
+                           "items": [{"id": fid, "title": shown(f), "slicer_title": title(f["name"]), **{k: f.get(k) for k in (
                                "name", "seconds", "grams", "material", "printed", "last", "thumb", "size")}} for fid, f in files]})
         return {"id": pid, "name": p["name"], **_totals(p["files"].values()), "stages": stages, "work": work.get(pid)}
 
@@ -218,6 +223,85 @@ def set_printed(pid: str, fid: str, on: bool) -> None:
     with _lock:
         file(pid, fid)["printed"] = {"at": _now(), "how": "you"} if on else None
         _save(pid)
+
+
+# Renaming only changes what a file is called on the page, and on the printer if it was
+# never sent there. The file on the disk keeps its name, and so does one the printer
+# already knows (remote_name): that name is how its print finds the file again.
+
+MAX_LABEL = 200
+
+
+def rename(pid: str, fid: str, label) -> None:
+    """Your own name for a file. Empty goes back to the slicer's."""
+    label = re.sub(r"[\x00-\x1f\x7f]+", " ", str(label or "")).strip()[:MAX_LABEL].strip()
+    with _lock:
+        f = file(pid, fid)
+        by = "parts" if f.get("parts") and label == _from_parts(f) else "you"
+        for k in ("label", "label_by"):
+            f.pop(k, None)
+        if label and label != title(f["name"]):
+            f["label"], f["label_by"] = label, by
+        _save(pid)
+
+
+def _from_parts(f: dict) -> str:
+    """{'hull_3': 1, 'lid_1': 2} on 'lid_1_plate(11)' -> 'Plate 11: hull_3, lid_1 x2'. '' if no parts are known."""
+    names = [f"{k} x{n}" if n > 1 else k for k, n in sorted((f.get("parts") or {}).items(), key=lambda x: natural(x[0]))]
+    if not names:
+        return ""
+    m = re.search(r"plate[ _-]*\(?0*(\d+)\)?", title(f["name"]), re.I)
+    start, n = f"Plate {m[1]}: " if m else "", len(names)
+    while n > 1 and len(start + ", ".join(names[:n])) > MAX_LABEL - 15:
+        n -= 1
+    return (start + ", ".join(names[:n]) + (f" and {len(names) - n} more" if n < len(names) else ""))[:MAX_LABEL]
+
+
+def _know_parts(pid: str, fid: str) -> None:
+    """Read which parts are on the plate, once per file. Slow for some files, so call it outside the lock."""
+    f = file(pid, fid)
+    if f.get("parts") is None:
+        try:
+            found = gcode.parts(disk(pid, f))
+        except OSError:
+            raise ProjectError("This file is gone from the disk. Add it again.")
+        with _lock:
+            now = file(pid, fid)
+            if now["md5"] == f["md5"]:           # it may have been replaced meanwhile
+                now["parts"] = found
+                _save(pid)
+
+
+def suggest(pid: str, fid: str) -> str:
+    """A name made from the parts on the plate. Changes nothing."""
+    _know_parts(pid, fid)
+    name = _from_parts(file(pid, fid))
+    if not name:
+        raise ProjectError("This file doesn't say which parts are on it. Turn on \"Exclude objects\" in the slicer to have it listed.")
+    return name
+
+
+def name_all(pid: str) -> dict:
+    """Name every file after its parts, except the ones you named yourself."""
+    out = {"named": 0, "kept": 0, "unknown": 0}
+    for fid in list(get(pid)["files"]):
+        try:
+            if file(pid, fid).get("label_by") == "you":
+                out["kept"] += 1
+                continue
+            _know_parts(pid, fid)
+            with _lock:
+                f = file(pid, fid)
+                name = _from_parts(f)
+                if name:
+                    f["label"], f["label_by"] = name, "parts"
+        except ProjectError:                     # deleted meanwhile, or gone from the disk
+            name = ""
+        out["named" if name else "unknown"] += 1
+    with _lock:
+        get(pid)
+        _save(pid)
+    return out
 
 
 def move_stage(pid: str, stage: str, by: int) -> None:
@@ -304,12 +388,21 @@ class Incoming:
                 self.drop()
                 return False
         info, picture = gcode.read(self.path, self.tools.seen)
+        on_plate = gcode.parts(self.path) if old and old.get("label_by") == "parts" else {}
         with _lock:
             get(pid)                              # it may have been deleted meanwhile
             fid = fid or secrets.token_hex(5)
             # A changed file under an old name was sliced again: it hasn't been printed yet.
             f = {"stage": stage, "name": name, "size": self.size, "md5": md5, "added": _now(), "printed": None,
                  "last": None, "remote": None, "thumb": bool(picture), **info}
+            if old and old.get("label"):         # sliced again: your name stays, one made from the parts is made anew
+                f["label"], f["label_by"] = old["label"], old["label_by"]
+                if old["label_by"] == "parts":
+                    f["parts"] = on_plate
+                    if _from_parts(f):
+                        f["label"] = _from_parts(f)
+                    else:
+                        del f["label"], f["label_by"]
             to = disk(pid, f)
             to.parent.mkdir(parents=True, exist_ok=True)
             self.path.replace(to)
@@ -415,7 +508,7 @@ def _unpack(path: pathlib.Path, pid: str, names: list) -> None:
 
 def remote_name(pid: str, fid: str) -> str:
     """
-    The name a file gets on the printer: its stage and title, in plain letters. It's
+    The name a file gets on the printer: its stage and its name on the page, in plain letters. It's
     unique over all projects, because that name is how a finished print finds its
     file again (follow), and so equal names in two stages don't overwrite each other.
     """
@@ -423,7 +516,7 @@ def remote_name(pid: str, fid: str) -> str:
         f = file(pid, fid)
         if not f.get("remote"):
             taken = {x.get("remote") for p in _all.values() for x in p["files"].values()}
-            stem = config.slug("_".join(x for x in (f["stage"].replace("/", "_"), title(f["name"])) if x), 80)
+            stem = config.slug("_".join(x for x in (f["stage"].replace("/", "_"), shown(f)) if x), 80)
             name, n = f"{stem}.gcode", 2
             while name in taken:
                 name, n = f"{stem}-{n}.gcode", n + 1

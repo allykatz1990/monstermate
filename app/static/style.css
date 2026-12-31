@@ -38,6 +38,7 @@ input[type=checkbox] { width:20px; height:20px; flex:none; }
 .line img, .line .none { width:64px; height:64px; object-fit:contain; background:#000; border-radius:6px; display:block; }
 .line.done .file { color:var(--dim); text-decoration:line-through; } .line .s { grid-column:1/-1; } .line .s:empty { display:none; }
 .line .btns { margin:0; flex-wrap:nowrap; } button.small { padding:6px 10px; min-height:36px; font-size:14px; } button.b.link { background:none; color:var(--dim); }
+.line .s .btns { flex-wrap:wrap; margin-top:10px; }
 @media (max-width:520px) { .line { grid-template-columns:auto 48px minmax(0,1fr); } .line img, .line .none { width:48px; height:48px; } .line .btns { grid-column:2/-1; } }
 #toast { position:fixed; left:50%; bottom:24px; transform:translateX(-50%); background:#fff; color:#111; padding:10px 16px; border-radius:8px; opacity:0; pointer-events:none; transition:opacity .2s; max-width:90vw; }
 #toast.on { opacity:1; }

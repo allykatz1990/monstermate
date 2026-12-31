@@ -313,8 +313,17 @@ function drawProject(box, p) {
     box.append(el);
   });
   const del = document.createElement("div"); del.className = "btns";
-  del.innerHTML = `<button class="b small link">Delete this project</button>`;
-  $("button", del).onclick = () => { if (confirm(`Delete "${p.name}" and its ${p.files} files from the Pi? This can't be undone. The files on your computer stay.`)) api(`/api/projects/${p.id}/delete`, {}).then(() => { project = null; redraw(); }).catch((e) => toast(e.message)); };
+  del.innerHTML = `<button class="b small all">Name plates by their parts</button><button class="b small link rm">Delete this project</button>`;
+  $(".all", del).onclick = async (e) => {
+    if (!confirm("Name every plate after the parts on it, like \"Plate 11: hull_3, lid_1\"? Plates you named yourself stay as they are.")) return;
+    e.target.disabled = true; e.target.textContent = "Reading the plates...";
+    try {
+      const r = await api(`/api/projects/${p.id}/name-by-parts`, {});
+      toast(`${r.named} named${r.kept ? `, ${r.kept} kept your name` : ""}${r.unknown ? `, ${r.unknown} don't say what's on them` : ""}`);
+    } catch (x) { toast(x.message); }
+    redraw();
+  };
+  $(".rm", del).onclick = () => { if (confirm(`Delete "${p.name}" and its ${p.files} files from the Pi? This can't be undone. The files on your computer stay.`)) api(`/api/projects/${p.id}/delete`, {}).then(() => { project = null; redraw(); }).catch((e) => toast(e.message)); };
   box.append(del);
 }
 
@@ -323,13 +332,34 @@ function fileLine(p, f, post) {
   const day = (t) => new Date(t).toLocaleDateString([], { month: "short", day: "numeric" });
   el.innerHTML = `<input type="checkbox" aria-label="Printed" ${f.printed ? "checked" : ""}>
     ${f.thumb ? `<img loading="lazy" alt="" src="/api/projects/${p.id}/files/${f.id}/picture?${f.size}">` : `<span class="none"></span>`}
-    <div><div class="file" title="${esc(f.name)}">${esc(f.title)}</div><div class="dim">${esc([f.seconds && time(f.seconds), f.grams && `${Math.round(f.grams)} g`, f.material].filter(Boolean).join(", "))}</div>
+    <div><div class="file" title="${esc(f.name)}">${esc(f.title)}</div>${f.title !== f.slicer_title ? `<div class="dim file">${esc(f.slicer_title)}</div>` : ""}<div class="dim">${esc([f.seconds && time(f.seconds), f.grams && `${Math.round(f.grams)} g`, f.material].filter(Boolean).join(", "))}</div>
       ${f.printed ? `<div class="dim">Printed ${day(f.printed.at)}</div>` : f.last ? `<div class="dim">The last try was ${f.last.result === "cancelled" ? "cancelled" : "a failed print"}, ${day(f.last.at)}</div>` : ""}</div>
-    <div class="btns"><button class="b small send">Send</button><button class="b small link del">Delete</button></div><div class="s"></div>`;
+    <div class="btns"><button class="b small send">Send</button><button class="b small link name">Rename</button><button class="b small link del">Delete</button></div><div class="s"></div>`;
   $("input", el).onchange = (e) => post(`files/${f.id}/printed`, { printed: e.target.checked });
   $(".send", el).onclick = () => pickPrinter(`file/${p.id}/${f.id}`, $(".s", el)).catch((e) => toast(e.message));
+  $(".name", el).onclick = () => renameBox(p, f, $(".s", el), post);
   $(".del", el).onclick = () => { if (confirm(`Delete ${f.title} from the Pi? The file on your computer stays.`)) post(`files/${f.id}/delete`); };
   return el;
+}
+// Your own name for a plate, or one made from the parts that are on it.
+function renameBox(p, f, box, post) {
+  const path = `files/${f.id}`, close = () => { box.className = "s"; box.innerHTML = ""; };
+  box.className = "s sendbox";                       // drawProjects leaves the page alone while one is open
+  box.innerHTML = `<label>Name<input type="text" maxlength="200" value="${esc(f.title)}" autocomplete="off" spellcheck="false"></label>
+    <div class="btns"><button class="b main">Save</button><button class="b parts">Use the parts on it</button>${f.title !== f.slicer_title ? `<button class="b old">Slicer's name</button>` : ""}<button class="b no">Cancel</button></div>`;
+  const input = $("input", box), save = async () => {
+    try { await api(`/api/projects/${p.id}/${path}/name`, { title: input.value }); close(); redraw(); } catch (e) { toast(e.message); }
+  };
+  $(".main", box).onclick = save;
+  input.onkeydown = (e) => { if (e.key === "Enter") save(); if (e.key === "Escape") close(); };
+  $(".parts", box).onclick = async (e) => {
+    e.target.disabled = true;
+    try { input.value = (await api(`/api/projects/${p.id}/${path}/parts`)).title; } catch (x) { toast(x.message); }
+    e.target.disabled = false;
+  };
+  if ($(".old", box)) $(".old", box).onclick = () => { input.value = f.slicer_title; };
+  $(".no", box).onclick = close;
+  input.focus(); input.select();
 }
 window.addEventListener("beforeunload", (e) => { if (upload.now) e.preventDefault(); });
 

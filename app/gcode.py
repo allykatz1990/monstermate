@@ -1,6 +1,6 @@
 """
 gcode.py: what a sliced file says about itself: print time, grams, material, the
-printer it was made for and its picture.
+printer it was made for, its picture and the parts on the plate.
 
 Orca-family slicers (Anycubic Slicer Next, OrcaSlicer, Bambu Studio, PrusaSlicer)
 write all of that as comments at the very start and the very end. Only those two
@@ -54,6 +54,37 @@ class Tools:
                 self.seen.add(int(m[1]))
             at = data.find(b"\nT", at + 1)
         self._rest = data[-8:]                   # a "T1" line may be cut in two by the chunks
+
+
+# How slicers name each object on the plate. The first kind stands near the start of the
+# file ("Label objects" or "Exclude objects" on), the second where each one is printed.
+_DEFINE = re.compile(rb"^EXCLUDE_OBJECT_DEFINE NAME=(\S+)", re.M)
+_COMMENT = re.compile(rb"^; printing object (.+?) id:(\d+) copy (\d+)\s*$", re.M)
+
+
+def _model(name: str) -> str:
+    """'hull_3.stl_id_1_copy_0' -> 'hull_3'"""
+    name = re.sub(r"_id_\d+_copy_\d+$", "", name.strip().strip("'\""), flags=re.I)
+    return re.sub(r"[._](stl|3mf|step|stp|obj|amf)$", "", name, flags=re.I)
+
+
+def parts(path: pathlib.Path) -> dict[str, int]:
+    """{model: how many are on the plate}, in the slicer's order. Empty if the file doesn't say."""
+    with open(path, "rb") as f:
+        found = [m.decode("utf-8", "replace") for m in dict.fromkeys(_DEFINE.findall(f.read(HEAD)))]
+        if not found:                            # no list at the start: go through the whole file
+            seen, rest = {}, b"\n"
+            f.seek(0)
+            while chunk := f.read(4 << 20):
+                for name, i, copy in _COMMENT.findall(rest + chunk):
+                    seen[(name.decode("utf-8", "replace"), int(i), int(copy))] = True
+                rest = chunk[-300:]
+            found = [name for name, _, _ in seen]
+    out: dict[str, int] = {}
+    for name in map(_model, found):
+        if name and "wipe_tower" not in name.lower():
+            out[name] = out.get(name, 0) + 1
+    return out
 
 
 def read(path: pathlib.Path, tools: set[int] = frozenset()) -> tuple[dict, bytes | None]:
