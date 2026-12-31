@@ -331,7 +331,7 @@ def test_which_parts_are_on_a_plate(tmp_path):
 LID = "batch one/1230-1400-lid_1_plate({:02})_PETG_0.2_11h51m7s.gcode"
 PLATES = {LID.format(11): on_plate("lid_1.stl_id_0_copy_0", "hull_3.stl_id_1_copy_0"),
           LID.format(9): on_plate("lid_1.stl_id_0_copy_0", "hull_4.stl_id_1_copy_0"),
-          "batch one/mystery.gcode": plate()}
+          "batch one/mystery.gcode": plate(), "batch two/deck.gcode": on_plate("deck_1.stl_id_0_copy_0")}
 
 
 def test_rename_by_hand_and_by_parts(send_rig):
@@ -346,7 +346,7 @@ def test_rename_by_hand_and_by_parts(send_rig):
     assert r.status_code == 409 and "doesn't say" in r.json()["detail"]
     send_rig.app.post(f"{base}{nine}/name", json={"title": "  My <b>plate</b>\n nine "}).raise_for_status()
     assert at()["lid_1_plate(09)"]["title"] == "My <b>plate</b>  nine"
-    assert send_rig.app.post(f"/api/projects/{pid}/name-by-parts", json={}).json() == {"named": 1, "kept": 1, "unknown": 1}
+    assert send_rig.app.post(f"/api/projects/{pid}/name-by-parts", json={}).json() == {"named": 2, "kept": 1, "unknown": 1}
     assert [i["title"] for i in items(send_rig, pid)["batch one"]] == ["My <b>plate</b>  nine", "mystery", "Plate 11: hull_3, lid_1"]
     send_rig.app.post(f"{base}{nine}/name", json={"title": ""})                                 # back to the slicer's
     assert at()["lid_1_plate(09)"]["title"] == "lid_1_plate(09)"
