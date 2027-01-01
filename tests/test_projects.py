@@ -420,3 +420,20 @@ def test_a_dryer_that_keeps_going_is_not_called_off(boat):
     boat.lan.post("/fake/set", json={"stuck": False})
     wait_for(lambda: boat.printer()["state"] == "printing")
     assert boat.app.post(DRY, json={"on": False}).status_code == 200               # fine during a print too
+
+
+def test_an_update_in_the_middle_of_a_print_sends_nothing(boat):
+    """Started again while it prints and dries: the app only listens. The time lapse that goes on is in test_timelapse."""
+    boat.printing(3)
+    wait_for(lambda: boat.printer()["state"] == "printing")
+    boat.app.post("/api/dryer/kobra-s1", json={"on": True, "temp": 45, "minutes": 60}).raise_for_status()
+    sent, calls = (lambda: [m for m in boat.lan.get("/fake/got").json()["got"] if m["action"] not in ("query", "getInfo")]), (lambda: boat.prn.get("/fake/calls").json())
+    before, started = sent(), calls()["started"]
+    assert [m["action"] for m in before]                       # the drying was really asked for, once
+    boat.stop("app")
+    boat.start_app()
+    boat.printing(4)
+    wait_for(lambda: boat.printer()["layer"] == 4, what="the next layer")
+    wait_for(lambda: boat.printer()["ace"])
+    assert sent() == before and calls()["started"] == started
+    assert not [c for c in calls()["calls"] if "print" in str(c).lower() and "start" in str(c).lower() or "cancel" in str(c).lower() or "gcode/script" in str(c)]

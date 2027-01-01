@@ -100,23 +100,3 @@ def test_the_files_of_an_earlier_zip_are_sorted_once(boat):
     for m in look(boat, boat.pid)["models"]:
         assert boat.app.get(f"/api/projects/{boat.pid}/models/{m['id']}/file").raise_for_status().content[:5] in (b"solid", box(1, 1, 1)[:5])
     assert not (f.parent / "models" / "pi_box.stl").exists() and (f.parent / "models" / "Shore station" / "pi_box.stl").is_file()
-
-
-def test_an_update_in_the_middle_of_a_print_sends_nothing(boat):
-    """Started again while it prints and dries: the app only listens. That the time lapse and the check mark go on is in test_timelapse and test_projects."""
-    boat.spawn("lan", "tests/fake_lan.py", str(boat.prn.base_url).rstrip("/"))
-    wait_for(lambda: boat.lan.get("/info").is_success, what="the pretend LAN Mode")
-    id_ = boat.printer()["id"]
-    boat.printing(3)
-    wait_for(lambda: boat.printer()["state"] == "printing")
-    boat.app.post(f"/api/dryer/{id_}", json={"on": True, "temp": 45, "minutes": 60}).raise_for_status()
-    sent, calls = (lambda: [m for m in boat.lan.get("/fake/got").json()["got"] if m["action"] not in ("query", "getInfo")]), (lambda: boat.prn.get("/fake/calls").json())
-    before, started = sent(), calls()["started"]
-    assert [m["action"] for m in before]                       # the drying was really asked for, once
-    boat.stop("app")
-    boat.start_app()
-    boat.printing(4)
-    wait_for(lambda: boat.printer()["layer"] == 4, what="the next layer")
-    wait_for(lambda: boat.printer()["ace"])
-    assert sent() == before and calls()["started"] == started
-    assert not [c for c in calls()["calls"] if "print" in str(c).lower() and "start" in str(c).lower() or "cancel" in str(c).lower() or "gcode/script" in str(c)]
