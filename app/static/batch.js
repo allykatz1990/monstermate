@@ -4,7 +4,7 @@
 // Pi Slicer, so any printer with a profile there works.
 "use strict";
 
-const LEFT_OUT = { dont: "The guide says not to print this one", optional: "Optional in the guide" };
+const LEFT_OUT = { dont: "The guide says not to print this one", optional: "Optional in the guide", spare: "On none of the plates this project came with" };
 
 async function openBatch(p, folder, box) {
   const [b, all] = await Promise.all([api(`/api/projects/${p.id}/batch?folder=${encodeURIComponent(folder)}`), api("/api/slicer/profiles")]);
@@ -15,9 +15,9 @@ async function openBatch(p, folder, box) {
   const option = (v, text, on) => `<option value="${esc(v)}" ${on ? "selected" : ""}>${esc(text)}</option>`;
   const read = b.files.filter((f) => f.guide), kinds = [...new Set([...all.filament.map((f) => f.material), ...read.map((f) => f.guide.values.material)].filter(Boolean))].sort();
   const mirrors = b.also.includes("mirrored parts"), rest = b.also.filter((x) => x !== "mirrored parts").join(" and ");
-  const also = [mirrors && "The guide talks about mirrored parts, so check the Mirrored boxes.", rest && `The guide also talks about ${rest}. That comes from the print profile.`].filter(Boolean);
+  const also = [mirrors && "Some of these parts are needed mirrored, so check the Mirrored boxes.", rest && `The guide also talks about ${rest}. That comes from the print profile.`].filter(Boolean);
   el.innerHTML = `<div class="card"><div class="row"><h2>Slice a batch</h2><button class="b small link no">Back</button></div>
-      <div class="dim" style="margin-top:8px">${esc(folder || p.name)}, ${b.files.length} STL files. ${b.docs.length ? `Read from <b>${b.docs.map(esc).join(", ")}</b>. Boxes with a dashed edge weren't in there, so look at those first. An empty box leaves it to the profile.` : "No guide here says anything about them. Add an .md file with a table, or fill it in yourself."}</div>${b.docs.length ? also.map((t) => `<div class="note">${t}</div>`).join("") : ""}
+      <div class="dim" style="margin-top:8px">${esc(folder || p.name)}, ${b.files.length} STL files. ${b.docs.length ? `Read from <b>${b.docs.map(esc).join(", ")}</b>. Boxes with a dashed edge weren't in there, so look at those first. An empty box leaves it to the profile.` : p.plan ? "The copies are the ones on the plates this project came with." : "No guide here says anything about them. Add an .md file with a table, or fill it in yourself."}</div>${b.docs.length || p.plan ? also.map((t) => `<div class="note">${t}</div>`).join("") : ""}
       <label>Printer<select class="machine">${all.machine.map((m) => option(m.name, label(m), m.name === (all.machine.some((x) => x.name === all.picks.last) ? all.picks.last : all.defaults.machine))).join("")}</select></label>
       <div class="mats"></div>
       <div class="btns"><button class="b small add">Add a profile</button></div><div class="news"></div></div>

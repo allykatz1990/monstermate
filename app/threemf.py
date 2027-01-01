@@ -7,6 +7,7 @@ read. The models themselves stay packed: nobody needs them here, and they are bi
 """
 import functools
 import html
+import json
 import pathlib
 import re
 import zipfile
@@ -147,3 +148,114 @@ def match(base_title: str, stage: str, plates: list[dict], files: dict[str, dict
             if hit := way(pool, parts):
                 return [hit]
     return []
+
+
+# --- left and right -----------------------------------------------------------------------
+
+def _flips(transform: str) -> bool:
+    """Does this turn a left part into a right one? Then the determinant of its matrix is below zero."""
+    try:
+        a, b, c, d, e, f, g, h, i = map(float, transform.split()[:9])
+    except ValueError:
+        return False
+    return a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g) < 0
+
+
+def pieces(path: pathlib.Path) -> list[dict[str, list[int]]]:
+    """
+    Like read(), with the mirrored ones apart: [{model: [as it is, mirrored]}] for each plate.
+    Empty if the file doesn't say. The G-code gives a mirrored part the same name, so a
+    slicer's project is the one place where this is written down.
+    """
+    try:
+        with zipfile.ZipFile(path) as z:
+            settings, model = _text(z, SETTINGS), _text(z, "3D/3dmodel.model")
+    except (zipfile.BadZipFile, OSError, ValueError, RuntimeError, NotImplementedError, EOFError):
+        return []
+    names = {n: (_values(body, "name") or [""])[0] for n, body in re.findall(r'<object id="(\d+)"[^>]*>(.*?)</object>', settings, re.S)}
+    inside = {}                                  # object number -> is the model in it flipped
+    for number, body in re.findall(r'<object id="(\d+)"[^>]*>(.*?)</object>', model, re.S):
+        if m := re.search(r'<component [^>]*transform="([^"]*)"', body):
+            inside[number] = _flips(m[1])
+    placed: dict[str, list[bool]] = {}           # object number -> one entry for each time it was placed
+    for tag in re.findall(r"<item [^>]*>", model):
+        if m := re.search(r'objectid="(\d+)"', tag):
+            t = re.search(r'transform="([^"]*)"', tag)
+            placed.setdefault(m[1], []).append(_flips(t[1] if t else "") != inside.get(m[1], False))
+    out = []
+    for body in re.findall(r"<plate>(.*?)</plate>", settings, re.S):
+        plate: dict[str, list[int]] = {}
+        for one in re.findall(r"<model_instance>(.*?)</model_instance>", body, re.S):
+            number, nth = (_values(one, "object_id") or [""])[0], (_values(one, "instance_id") or ["0"])[0]
+            name = gcode._model(names.get(number, ""))
+            if not name or not nth.isdigit() or int(nth) >= len(placed.get(number, [])):
+                return []                        # not written the way we know: better no answer than a wrong one
+            plate.setdefault(name, [0, 0])[placed[number][int(nth)]] += 1
+        if plate:
+            out.append(plate)
+    return out
+
+
+# --- a copy for someone else ----------------------------------------------------------------
+
+# What stays out of it: sliced G-code and what it was sliced for, pictures and files someone attached
+_OUT = re.compile(r"\.gcode(\.md5)?$|^Metadata/slice_info\.config$|^Metadata/_rels/model_settings\.config\.rels$|^Auxiliaries/", re.I)
+# Settings that say where a printer is, or who someone is
+_MINE = re.compile(r"host|api_?key|password|passcode|access_code|serial|user(_?name|_?id)?$|e_?mail|_ip$|^ip_|_notes$|_agent$|post_process", re.I)
+_PERSON = re.compile(rb'(<metadata name="[^"]*(?:Designer|User|Author|Owner|Mail|Date)[^"]*">)[^<]*', re.I)
+# "C:\\Users\\somebody\\parts\\hull.stl" -> "hull.stl"
+_PATH = re.compile(rb'(?<=["\'>\s=])(?:[A-Za-z]:(?:\\\\|\\|/(?!/))|/(?:home|Users|mnt|media|Volumes)/)[^"<>|\r\n]*[\\/]')
+
+
+@functools.lru_cache(maxsize=500)
+def words(path: str, _changed: float) -> str:
+    """All the text of a 3MF that is worth looking for a word in: file names, model names, settings."""
+    out = []
+    try:
+        with zipfile.ZipFile(path) as z:
+            for i in z.infolist():
+                if _OUT.search(i.filename):
+                    continue
+                out.append(i.filename)
+                if i.filename.endswith(".model"):
+                    with z.open(i) as f:
+                        out.append(f.read(1 << 16).decode("utf-8", "replace"))
+                elif i.filename.endswith(".config"):
+                    found = re.findall(r'(?:key="(?:name|plater_name|source_file)" value="|"(?:[a-z_]*settings_id|inherits[a-z_]*|name|notes)": )([^\n]*)', _text(z, i.filename))
+                    out.append(" ".join(found))
+    except (zipfile.BadZipFile, OSError, ValueError, RuntimeError, NotImplementedError, EOFError):
+        return ""
+    return "\n".join(out)
+
+
+def clean(path: pathlib.Path, to) -> str:
+    """
+    A copy of a 3MF without what is nobody's business, written to the open file `to`. The models
+    and the slicer's settings stay. Answers the text that is in it, to look for words in.
+    """
+    text = []
+    with zipfile.ZipFile(path) as z, zipfile.ZipFile(to, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as out:
+        for i in z.infolist():
+            if i.is_dir() or _OUT.search(i.filename):
+                continue
+            text.append(i.filename)
+            info = zipfile.ZipInfo(i.filename)   # a fresh one: no dates, no comments
+            info.compress_type = zipfile.ZIP_DEFLATED
+            small = i.file_size <= MOST and i.filename.endswith((".config", ".json", ".xml", ".rels", ".txt"))
+            with z.open(i) as src, out.open(info, "w", force_zip64=True) as dst:
+                raw = src.read(MOST + 1 if small else 1 << 16)
+                if small and raw.lstrip()[:1] == b"{":
+                    try:
+                        said = json.loads(raw)
+                        raw = json.dumps({k: v for k, v in said.items() if not _MINE.search(k)}, indent=4).encode()
+                    except ValueError:
+                        pass
+                elif i.filename.endswith(".model"):
+                    raw = _PERSON.sub(rb"\1", raw)    # those come first in the file, before the models
+                if small or i.filename.endswith(".model"):
+                    raw = _PATH.sub(b"", raw)
+                    text.append(raw.decode("utf-8", "replace"))
+                dst.write(raw)
+                while chunk := src.read(1 << 20):
+                    dst.write(chunk)
+    return "\n".join(text)

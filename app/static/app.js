@@ -415,6 +415,7 @@ function drawProject(box, p) {
   if (part === "overview") return drawOverview(box, p, post);
   if (part === "bases") return drawBases(box, p, post);
   if (part === "models") return drawModels(box, p, post);
+  if (p.plan) box.append(planCard(p));
   p.stages.forEach((s, n) => {
     const el = document.createElement("details"), key = `${p.id}/${s.name}`; el.className = "card stage";
     el.open = !closed.has(key); el.ontoggle = () => { el.open ? closed.delete(key) : closed.add(key); };
@@ -430,7 +431,7 @@ function drawProject(box, p) {
     box.append(el);
   });
   const del = document.createElement("div"); del.className = "btns";
-  del.innerHTML = `<button class="b small all">Name plates by their parts</button><button class="b small link rm">Delete this project</button>`;
+  del.innerHTML = `<button class="b small all">Name plates by their parts</button><button class="b small out">Share this project</button><button class="b small link rm">Delete this project</button>`;
   $(".all", del).onclick = async (e) => {
     if (!confirm("Name every plate after the parts on it, like \"Plate 11: hull_3, lid_1\"? Plates you named yourself stay as they are.")) return;
     e.target.disabled = true; e.target.textContent = "Reading the plates...";
@@ -440,6 +441,7 @@ function drawProject(box, p) {
     } catch (x) { toast(x.message); }
     redraw();
   };
+  $(".out", del).onclick = () => openShare(p, box).catch((e) => toast(e.message));
   $(".rm", del).onclick = () => { if (confirm(`Delete "${p.name}" and its ${[[p.files, "plate"], [p.bases.length, "3MF file"], [p.models.length, "STL file"], [p.docs.length, "guide"]].filter(([n], i) => n || !i).map(([n, w]) => `${n} ${w}${n === 1 ? "" : "s"}`).join(", ")} from the Pi? This can't be undone. The files on your computer stay.`)) api(`/api/projects/${p.id}/delete`, {}).then(() => { project = null; redraw(); }).catch((e) => toast(e.message)); };
   box.append(del);
 }

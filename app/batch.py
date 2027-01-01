@@ -21,7 +21,7 @@ import pathlib
 import re
 import struct
 
-from . import config, gcode, guide, projects
+from . import config, gcode, guide, projects, share, threemf
 from .addons import AddonError, Away, NoAnswer
 
 log = logging.getLogger("monstermate.batch")
@@ -90,6 +90,17 @@ def look(pid: str, folder: str) -> dict:
     docs = [x for x in d["docs"] if x["folder"] == folder] + [x for x in d["docs"] if not x["folder"] and folder]
     texts = [(x["name"], projects.there(pid, x["id"], "docs").read_text("utf-8", "replace")) for x in docs]
     read = guide.read(texts, sorted(set(stem.values())), folder, sorted({m["folder"] for m in d["models"]}))
+    plan, unsure = share.needed(pid), False      # a project that came in knows what was on its maker's plates
+    for name in set(stem.values()) if plan else ():
+        g = read.setdefault(name, {"values": {}, "from": {}, "lies": "", "note": "", "doc": "", "order": 10 ** 5, "skip": ""})
+        if n := plan.get(threemf.plain(name)):
+            unsure = unsure or n[1] is None
+            g["values"].update(count=n[0], **({} if n[1] is None else {"mirrored": n[1]}))
+            g["from"].update(count="plates", mirrored="plates")
+            if n[2] in guide.MATERIALS and "material" not in g["values"]:
+                g["values"]["material"], g["from"]["material"] = n[2], "plates"
+        elif not g["skip"]:
+            g["skip"] = "spare"
     out = []
     for m in files:
         path, known = projects.there(pid, m["id"], "models"), read.get(stem[m["id"]])
@@ -98,7 +109,7 @@ def look(pid: str, folder: str) -> dict:
     out.sort(key=lambda r: (r["guide"] or {"order": 10 ** 9})["order"])
     # Worth a look before slicing: things a guide talks about that this can't set, or may have missed.
     also = [word for word, find in (("mirrored parts", r"\bmirror"), ("brims", r"\bbrim"), ("fuzzy skin", r"\bfuzzy skin"), ("ironing", r"\bironing"))
-            if any(re.search(find, t, re.I) for _, t in texts)]
+            if any(re.search(find, t, re.I) for _, t in texts) or (unsure and word == "mirrored parts")]
     return {"also": also, "folder": folder, "docs": [t for t, _ in texts if any((r["guide"] or {}).get("doc") == t for r in out)], "files": out}
 
 

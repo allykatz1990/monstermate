@@ -290,7 +290,7 @@ def detail(pid: str) -> dict:
                             "parts": parts[fid], **{k: f.get(k) for k in (
                                "name", "seconds", "grams", "material", "color", "printed", "last", "thumb", "size")}} for fid, f in files]})
         return {"id": pid, "name": p["name"], "note": p.get("note"), **_totals(p["files"].values()), "stages": stages,
-                "bases": bases, "models": models, "docs": _docs(p), "work": work.get(pid)}
+                "bases": bases, "models": models, "docs": _docs(p), "plan": p.get("plan"), "work": work.get(pid)}
 
 
 # --- your changes ---------------------------------------------------------------------------------
@@ -593,7 +593,9 @@ async def receive_zip(stream, pid: str, size: int) -> None:
                 got += len(chunk)
         if got != size:
             raise ProjectError("The upload was cut off. Add it again.")
-        names = await asyncio.to_thread(_look_into, path, pid)
+        names, shared = await asyncio.to_thread(_look_into, path, pid)
+        if shared:
+            _adopt(pid, shared)
     except BaseException:
         path.unlink(missing_ok=True)
         raise
@@ -606,10 +608,12 @@ async def receive_zip(stream, pid: str, size: int) -> None:
 _tasks: set = set()
 
 
-def _look_into(path: pathlib.Path, pid: str) -> list[tuple[str, tuple[str, ...]]]:
-    """Check the whole zip before anything is unpacked: paths, contents and space."""
+def _look_into(path: pathlib.Path, pid: str) -> tuple[list[tuple[str, tuple[str, ...]]], dict | None]:
+    """Check the whole zip before anything is unpacked: paths, contents and space. Also its list, if it's a shared project."""
+    from . import share                          # here, because share.py needs this file first
     try:
         with zipfile.ZipFile(path) as z:
+            shared = share.read_list(z)
             infos = [(i, split(i.filename)) for i in z.infolist() if not i.is_dir()]
     except (zipfile.BadZipFile, OSError, ValueError):
         raise ProjectError("That isn't a zip file, or it's damaged")
@@ -619,7 +623,22 @@ def _look_into(path: pathlib.Path, pid: str) -> list[tuple[str, tuple[str, ...]]
     if any(i.flag_bits & 1 for i, _ in infos):
         raise ProjectError("That zip has a password. Make one without.")
     room_for(sum(i.file_size for i, _ in infos))
-    return [(i.filename, p) for (i, _), p in zip(infos, places([p for _, p in infos], get(pid)))]
+    if shared:
+        return [(i.filename, share.place(p)) for i, p in infos], shared
+    return [(i.filename, p) for (i, _), p in zip(infos, places([p for _, p in infos], get(pid)))], None
+
+
+def _adopt(pid: str, shared: dict) -> None:
+    """What came with a shared project besides its files: its name, its note and its list of plates."""
+    with _lock:
+        p = get(pid)
+        if shared["name"] and not any(p.get(on) for on in ("files", "bases", "models", "docs")):      # a new one, named after the zip so far
+            p["name"] = shared["name"]
+        if shared["note"] and not p.get("note"):
+            p["note"] = {"text": shared["note"], "at": _now()}
+        if shared["plates"]:
+            p["plan"] = {"plates": shared["plates"], "notes": shared["notes"]}
+        _save(pid)
 
 
 def _unpack(path: pathlib.Path, pid: str, names: list) -> None:

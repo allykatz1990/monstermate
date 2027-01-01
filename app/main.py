@@ -48,12 +48,12 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import batch, config, dryer, projects, sender, storage, timelapse
+from . import batch, config, dryer, projects, sender, share, storage, timelapse
 from .addons import AddonError
 from .camera import BOUNDARY
 from .watcher import Watchers
 
-VERSION = "0.10.0"
+VERSION = "0.11.0"
 STATIC = pathlib.Path(__file__).parent / "static"
 watchers = Watchers()
 batches = batch.Batches(lambda: watchers.slicer)
@@ -328,6 +328,34 @@ def project_models(pid: str):
 def _all_of(pid: str, on: str, word: str) -> StreamingResponse:
     return StreamingResponse(projects.all_zip(pid, on), media_type="application/zip",
                              headers={"Content-Disposition": f'attachment; filename="{config.slug(projects.get(pid)["name"], 80)}-{word}.zip"'})
+
+
+@app.get("/api/projects/{pid}/share")
+def project_share(pid: str):
+    """What could go along when this project is shared, and what stays here because of your list of words."""
+    return share.look(pid)
+
+
+@app.post("/api/projects/{pid}/share/words")
+async def project_share_words(pid: str, request: Request):
+    share.set_words(pid, (await request.json()).get("words"))
+    return share.look(pid)
+
+
+@app.post("/api/projects/{pid}/share")
+async def project_share_make(pid: str, request: Request):
+    """Nothing is sent to anyone: this answers where your own browser can download the zip."""
+    key = share.prepare(pid, await request.json())
+    return {"path": f"/api/share/{key}/{config.slug(projects.get(pid)['name'], 80)}-project.zip"}
+
+
+@app.get("/api/share/{key}/{name}")
+def project_share_zip(key: str, name: str):
+    pid, want = share.ready(key)
+    if said := share.look(pid)["name"]:
+        raise projects.ProjectError(f"The project's name has \"{said}\" in it, which is on your list of words")
+    return StreamingResponse(share.pack(pid, want), media_type="application/zip",
+                             headers={"Content-Disposition": f'attachment; filename="{config.slug(projects.get(pid)["name"], 80)}-project.zip"'})
 
 
 @app.get("/api/projects/{pid}/batch")

@@ -10,6 +10,7 @@ A small companion for [FDM Monster](https://github.com/fdm-monster/fdm-monster) 
 - **Send files from [Pi Slicer](https://github.com/allykatz1990/pislicer) to a free printer:** pick the ACE slot, and level the bed, run flow calibration or dry the filament with it. It never sends to a busy printer, and nothing starts by itself.
 - **Projects:** upload sliced files from your computer, as a zip, a folder or one by one. Folders become stages, each file shows its picture, time and grams, and a file is checked off when its print finishes. You always see how many files, hours and grams are left. The slicer's 3MF files and the parts' STL files are kept with them, and so are your notes and .md guides.
 - **Slice a whole batch:** pick a folder of STL files and a printer. MonsterMate reads the settings from your guide, lays the parts out on as few plates as they fit, and has Pi Slicer slice them one after the other.
+- **Share a project:** one zip with the STL files, the 3MF files, the list of plates and the guides you tick, and nothing sliced. Someone with another printer adds it to their MonsterMate and slices it as a batch.
 - **3D view:** look at any sliced plate from all sides, and go through it layer by layer, on a phone too.
 - **Several printers:** any mix of Moonraker printers. The ACE parts only show for a printer that has one.
 - **Gentle on the printer:** one small question every few seconds, no websocket, and never the printer's own webcam. A Kobra S1's processor is easily overloaded, and that has been linked to its ACE dropping out mid-print.
@@ -133,6 +134,16 @@ A `.3mf` in a zip or folder isn't a plate, so it goes to the project's **3MF fil
 - Pictures in a guide show when their address starts with `https://`. Picture files next to it aren't stored.
 - Nothing in a guide can run: it is cleaned by [DOMPurify](https://github.com/cure53/DOMPurify), and the page only allows scripts that come with MonsterMate.
 
+### Sharing a project
+
+**Share this project**, at the bottom of a project, makes one zip for somebody else. Nothing is sent from MonsterMate: you get the file, and you decide who it goes to.
+
+- **Goes along:** the STL files, the 3MF files and the list of plates, unless you untick them. Guides and notes only when you tick them, because most were written for yourself. The page says when one seems to have an address, a phone number or a password in it, but it can miss some, so read a guide before you tick it.
+- **Never goes along:** sliced files, time lapses, what is printed, and your printers, addresses and passwords. From the copies of the 3MF files it takes the G-code, printer addresses and keys, the name of who made it, folder names of your computer and attached pictures. Your own 3MF files stay as they are.
+- **Words that never go out:** write down words that must stay with you, like a street or a surprise. A file, guide or note with one of them in its name or text stays here, even when it's ticked. It can't see a word inside a picture or in the shape of a part.
+
+To load one, press **Add a zip** in Projects and pick it as it is. The project shows the plates it came with. Since those were sliced for another printer, they aren't in there: go to **STL files**, press **Slice a batch**, and pick your own printer and profiles. The copies are filled in from the list, and so are the mirrored ones where the maker's 3MF files say so.
+
 ## 3D view
 
 The **3D view** tab shows any plate of a project, and Pi Slicer's finished files. The **3D** button on a plate goes straight there.
@@ -232,6 +243,7 @@ Python (FastAPI) and one plain web page, no build step.
 | `app/static/app.js` | the page |
 | `app/guide.py` | reads print settings from your .md files |
 | `app/batch.py` | a batch: what the page needs to know, and one plate after the other to Pi Slicer |
+| `app/share.py`, `app/static/share.js` | a project for someone else, and such a project coming in |
 | `app/static/batch.js`, `layout.js` | the batch screen, and packing parts onto beds |
 | `app/static/models.js` | STL files, and handing a plate to Pi Slicer |
 | `app/static/shape-worker.js` | compares a printed part with an STL, in the browser |
