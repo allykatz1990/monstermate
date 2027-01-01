@@ -95,7 +95,8 @@ def look(pid: str, folder: str) -> dict:
         g = read.setdefault(name, {"values": {}, "from": {}, "lies": "", "note": "", "doc": "", "order": 10 ** 5, "skip": ""})
         if n := plan.get(threemf.plain(name)):
             unsure = unsure or n[1] is None
-            g["values"].update(count=n[0], **({} if n[1] is None else {"mirrored": n[1]}))
+            flipped = min(g["values"].get("mirrored") or 0, n[0]) if n[1] is None else 0        # not on the list, but the guide may say
+            g["values"].update(count=n[0] - flipped, **({} if n[1] is None else {"mirrored": n[1]}))
             g["from"].update(count="plates", mirrored="plates")
             if n[2] in guide.MATERIALS and "material" not in g["values"]:
                 g["values"]["material"], g["from"]["material"] = n[2], "plates"

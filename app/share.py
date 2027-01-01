@@ -128,11 +128,19 @@ def _plates(pid: str) -> list[dict]:
     d, p, known = projects.detail(pid), projects.get(pid), {}
     for b in d["bases"]:
         found = threemf.pieces(projects.disk(pid, p["bases"][b["id"]], "bases")) if b["for"] else []
-        for fid in b["for"]:
-            have = {threemf.plain(k): n for k, n in (p["files"][fid].get("parts") or {}).items()}
-            same = [x for x in found if {threemf.plain(k): a + m for k, (a, m) in x.items()} == have]
-            if same and all(x == same[0] for x in same):         # twins that differ, like a left and a right one, can't be told apart
-                known[fid] = {threemf.plain(k): m for k, (_, m) in same[0].items()}
+        alike: dict[str, list[str]] = {}         # the same parts -> the plates that hold exactly those
+        for s in d["stages"]:
+            for i in s["items"]:
+                if i["id"] in b["for"]:
+                    have = {threemf.plain(k): n for k, n in (p["files"][i["id"]].get("parts") or {}).items()}
+                    alike.setdefault(json.dumps(have, sort_keys=True), []).append(i["id"])
+        for have, fids in alike.items():
+            same = [x for x in found if {threemf.plain(k): a + m for k, (a, m) in x.items()} == json.loads(have)]
+            # Twins that differ, like a left and a right one, can't be told apart by their names. With as many
+            # of them here as in the 3MF they're handed out in order: which is which may be off, the total isn't.
+            if same and (len(same) == len(fids) or all(x == same[0] for x in same)):
+                for n, fid in enumerate(fids):
+                    known[fid] = {threemf.plain(k): m for k, (_, m) in same[min(n, len(same) - 1)].items()}
     out = []
     for s in d["stages"]:
         for i in s["items"]:

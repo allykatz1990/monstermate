@@ -112,6 +112,29 @@ def test_mirrored_parts_are_counted_from_the_3mf(boat):
     assert next(x for x in plates if x["title"] == "Sides")["parts"] == [{"name": "side", "count": 3, "mirrored": 2}]
 
 
+def test_a_left_and_a_right_plate(boat):
+    """Two plates with one "side" each, one of them mirrored: the total is right, wherever each one went."""
+    two = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(project_3mf(False, True))) as a, zipfile.ZipFile(two, "w") as z:
+        for n in a.namelist():
+            raw = a.read(n)
+            if n.endswith("model_settings.config"):
+                raw = raw.replace(b"</model_instance><model_instance>", b"</model_instance></plate><plate><model_instance>")
+            z.writestr(n, raw)
+    add_zip(boat, boat.pid, {"three/Left.gcode": sliced("side"), "three/Right.gcode": sliced("side"), "three/Sides.3mf": two.getvalue()})
+    plates = json.loads(fetch(boat, plates=True).read("monstermate.json"))["plates"]
+    assert sorted(x["parts"][0]["mirrored"] for x in plates if x["stage"] == "three") == [0, 1]
+
+
+def test_mirrored_from_the_guide(boat):
+    """The list knows two sides, not that one is mirrored. The guide does: that's one of each, not three."""
+    pid = new(boat)
+    plan = {"monstermate": 1, "plates": [{"title": "A", "material": "PETG", "parts": [{"name": "side", "count": 2, "mirrored": None}]}]}
+    add_zip(boat, pid, {"monstermate.json": json.dumps(plan).encode(), "STL files/side.stl": box(5, 5, 5), "Guides/a.md": b"| Part | Copies |\n|---|---|\n| side | 1 as is + 1 mirrored |\n"}).raise_for_status()
+    v = boat.app.get(f"/api/projects/{pid}/batch", params={"folder": ""}).json()["files"][0]["guide"]["values"]
+    assert (v["count"], v["mirrored"]) == (1, 1)
+
+
 def test_words_that_never_go_out(boat):
     s = boat.app.post(f"/api/projects/{boat.pid}/share/words", json={"words": [" secret thing ", "ROBIN", "", "secret thing"]}).json()
     assert s["words"] == ["secret thing", "ROBIN"] and s["plates"] == 2 and s["plates_kept"] == 0 and s["models"]["count"] == 2 and {x["title"]: x["word"] for x in s["models"]["kept"]} == {"Secret thing": "secret thing", "keel": "ROBIN"}

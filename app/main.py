@@ -53,7 +53,7 @@ from .addons import AddonError
 from .camera import BOUNDARY
 from .watcher import Watchers
 
-VERSION = "0.11.0"
+VERSION = "0.11.1"
 STATIC = pathlib.Path(__file__).parent / "static"
 watchers = Watchers()
 batches = batch.Batches(lambda: watchers.slicer)
