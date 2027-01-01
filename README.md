@@ -191,15 +191,17 @@ rest:
       Content-Type: application/json
       X-MonsterMate: "1"
     payload_template: >-
-      {% set t = states.sensor.storage_box_temperature %}{% set h = states.sensor.storage_box_humidity %}
-      {{ {'temperature': t.state, 'unit': t.attributes.unit_of_measurement, 'humidity': h.state,
-      'battery': states('sensor.storage_box_battery'),
-      'age': (now() - [t.last_reported, h.last_reported] | max).total_seconds() | round} | to_json }}
+      {% set seen = [states.sensor.storage_box_temperature, states.sensor.storage_box_humidity] | reject('none') | map(attribute='last_reported') | list %}
+      {{ {'temperature': states('sensor.storage_box_temperature'), 'humidity': states('sensor.storage_box_humidity'),
+      'unit': state_attr('sensor.storage_box_temperature', 'unit_of_measurement'), 'battery': states('sensor.storage_box_battery'),
+      'age': (now() - max(seen)).total_seconds() | round if seen else 0} | to_json }}
     sensor:
       - name: Storage box report
         unique_id: monstermate_storage_report
         value_template: "{{ 'sent' if value_json.ok else 'no reading' }}"
 ```
+
+Keep the template as it is, apart from the names: while Home Assistant starts, the sensors may not be there yet, and a template that fails then takes every other `rest:` sensor down with it.
 
 A reading older than three hours is shown as old, also when Home Assistant keeps repeating the last value of a sensor with an empty battery.
 
