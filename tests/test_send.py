@@ -256,6 +256,7 @@ def test_the_address_can_come_from_env_and_be_cleared(send_rig, house):
 def test_the_shelf_holds_every_spool_that_is_in_no_printer(send_rig):
     shelf = send_rig.app.get("/api/state").json()["shelf"]
     assert {s["id"]: s["filled"] for s in shelf["spools"]} == {1: 10, 3: 20, 4: 30, 5: 50, 6: None} and not shelf["error"]
+    assert [s["place"] for s in shelf["spools"] if s["id"] in (1, 3)] == ["Storage Tub", ""]       # Spoolman's location
     assert next(s for s in shelf["spools"] if s["id"] == 4)["colors"] == ["FF0000", "00FF00", "0000FF"]
     assert [g["spool"] and g["spool"]["filled"] for g in ace(send_rig)["gates"]] == [60, 10, None, None]
     send_rig.set(mmu={"gate_status": [0, 1, 0, 1]})            # taken out, though the slot still carries its number

@@ -172,7 +172,7 @@ def _spool(s: dict) -> dict:
     several = [c.strip().lstrip("#")[:6] for c in str(f.get("multi_color_hexes") or "").split(",") if c.strip()]      # a rainbow spool
     return {"id": s["id"], "name": f.get("name") or "", "vendor": (f.get("vendor") or {}).get("name") or "",
             "material": f.get("material") or "", "color": (f.get("color_hex") or (several or [""])[0]).lstrip("#")[:6], "colors": several,
-            "left_g": None if left is None else round(left),
+            "left_g": None if left is None else round(left), "place": str(s.get("location") or "").strip(),
             "filled": None if left is None else min(100, max(0, int(left / full * 10 + 0.5) * 10))}      # 140 of 1000 g is 10, 160 is 20
 
 

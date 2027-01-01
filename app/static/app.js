@@ -169,15 +169,27 @@ function showShelf(known, storage, box) {
   const now = JSON.stringify([shelf, storage, storage && storage.old && Math.floor(Date.now() / 3600000)]);      // the hour: an old reading gets older
   if (el.dataset.now === now) return;
   el.dataset.now = now;
-  const kinds = {}, all = shelf.spools, kg = (list) => `${(list.reduce((n, s) => n + (s.left_g || 0), 0) / 1000).toFixed(1)} kg`;
+  const places = {}, all = shelf.spools, kg = (list) => `${(list.reduce((n, s) => n + (s.left_g || 0), 0) / 1000).toFixed(1)} kg`;
   const many = (n) => `${n} spool${n === 1 ? "" : "s"}`;
-  for (const s of all) (kinds[s.material || "Other"] = kinds[s.material || "Other"] || []).push(s);
+  // By the location each spool has in Spoolman, whatever you named it there, and then by material.
+  for (const s of all) { const kinds = places[s.place] = places[s.place] || {}, k = s.material || "Other"; (kinds[k] = kinds[k] || []).push(s); }
+  const words = (s, n) => `<b>${esc(s.name || "No name")}</b><span class="dim">${esc(s.vendor)}</span><span>${n ? `${n} x ` : ""}${grams(s)}</span>`;
+  const says = (s) => esc(`Spool ${s.id}${s.filled === null ? "" : `, about ${s.filled}% left`}`);
+  const spool = (same) => { const s = same[0];
+    return same.length > 2 ? `<div class="spool same"><div>${same.map((x) => `<i title="${says(x)}">${spoolReel(x)}</i>`).join("")}</div>${words(s, same.length)}</div>`
+      : same.map((x) => `<div class="spool" title="${says(x)}">${spoolReel(x)}${words(x)}</div>`).join(""); };
+  const alike = (list) => { const m = new Map();             // a stack of the same spool gets one caption, and still one picture each
+    for (const s of list) { const k = JSON.stringify([s.name, s.vendor, s.color, s.colors, s.left_g]); if (!m.has(k)) m.set(k, []); m.get(k).push(s); }
+    return [...m.values()]; };
+  const kind = (k, list) => `<div class="kind"><h4>${esc(k)}<span>${list.length > 1 ? `${list.length}, ${kg(list)}` : ""}</span></h4><div class="reels">${
+    alike(list.sort((a, b) => a.name.localeCompare(b.name) || (b.left_g || 0) - (a.left_g || 0))).map(spool).join("")}</div></div>`;
+  const place = (p) => { const kinds = places[p], n = Object.values(kinds).flat();
+    return `${p || Object.keys(places).length > 1 ? `<div class="row place"><h3>${esc(p || "Unassigned")}</h3><span class="dim">${many(n.length)}, ${kg(n)}</span></div>` : ""}
+      <div class="kinds">${Object.keys(kinds).sort().map((k) => kind(k, kinds[k])).join("")}</div>`; };
   el.innerHTML = `<div class="row"><h2>Spools in storage</h2><span class="dim">${all.length ? `${many(all.length)}, ${kg(all)}` : ""}</span></div>
     ${air(storage)}
     ${shelf.error ? `<div class="note">${esc(shelf.error)}.${all.length ? " These are from the last time it did." : ""}</div>` : all.length || !known ? "" : `<div class="dim" style="margin-top:8px">Every spool in Spoolman is in a printer</div>`}
-    <div class="kinds">${Object.keys(kinds).sort().map((k) => `<div class="kind"><h3>${esc(k)}<span>${kinds[k].length > 1 ? kg(kinds[k]) : ""}</span></h3><div class="reels">${
-      kinds[k].sort((a, b) => a.name.localeCompare(b.name) || (b.left_g || 0) - (a.left_g || 0)).map((s) =>
-        `<div class="spool" title="${esc(`Spool ${s.id}${s.filled === null ? "" : `, about ${s.filled}% left`}`)}">${spoolReel(s)}<b>${esc(s.name || "No name")}</b><span class="dim">${esc(s.vendor)}</span><span>${grams(s)}</span></div>`).join("")}</div></div>`).join("")}</div>`;
+    ${Object.keys(places).sort((a, b) => !a - !b || a.localeCompare(b)).map(place).join("")}`;
 }
 
 async function drawPrinters() {
