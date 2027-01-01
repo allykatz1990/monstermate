@@ -51,9 +51,13 @@ class Lines {
   }
 }
 
+/** "hull_3.stl_id_1_copy_0" -> hull_3, the same way app/gcode.py does it */
+const modelOf = (name) => name.replace(/_id_\d+_copy_\d+$/i, "").replace(/[._](stl|3mf|step|stp|obj|amf)$/i, "");
+
 class Reader {
-  constructor() {
-    this.rest = new Uint8Array(0); this.text = new TextDecoder();
+  /** apart: keep every copy of a model on its own, under the slicer's full name for it (shape-worker.js needs that). */
+  constructor({ apart = false } = {}) {
+    this.apart = apart; this.rest = new Uint8Array(0); this.text = new TextDecoder();
     this.x = this.y = this.z = this.e = 0; this.relative = false; this.relativeE = false;
     this.width = 0; this.height = 0; this.kind = OTHER; this.typed = false; this.marked = false; this.bed = null;
     this.parts = [""]; this.part = 0;                // part 0: a line that belongs to no part
@@ -104,16 +108,16 @@ class Reader {
       if (!this.typed) { this.typed = true; if (!this.marked) { this._close(); this._restart(); } }
     } else if ((m = /^(?:LINE_)?WIDTH\s*:\s*([\d.]+)/.exec(t))) this.width = +m[1];
     else if ((m = /^(?:LAYER_)?HEIGHT\s*:\s*([\d.]+)/.exec(t))) this.height = +m[1];
-    else if ((m = /^(start |stop )?printing object (.+?) id:/.exec(t))) this._onto(m[1] === "stop " ? "" : m[2]);
+    else if ((m = /^(start |stop )?printing object (.+?) id:\s*(\d+)(?: copy (\d+))?/.exec(t))) this._onto(m[1] === "stop " ? "" : `${m[2]}_id_${m[3]}_copy_${m[4] || 0}`);
     else if ((m = /^(?:printable_area|bed_shape)\s*=\s*(.+)$/.exec(t))) {
       const p = m[1].split(",").map((s) => s.split("x").map(Number)).filter((s) => s.length === 2 && s.every(Number.isFinite));
       if (p.length > 2) this.bed = [Math.min(...p.map((s) => s[0])), Math.min(...p.map((s) => s[1])), Math.max(...p.map((s) => s[0])), Math.max(...p.map((s) => s[1]))];
     }
   }
 
-  // "hull_3.stl_id_1_copy_0" -> hull_3, the same way app/gcode.py does it
   _onto(name) {
-    name = (name || "").trim().replace(/^['"]+|['"]+$/g, "").replace(/_id_\d+_copy_\d+$/i, "").replace(/[._](stl|3mf|step|stp|obj|amf)$/i, "");
+    name = (name || "").trim().replace(/^['"]+|['"]+$/g, "");
+    if (!this.apart) name = modelOf(name);
     let n = this.parts.indexOf(name);
     if (n < 0) { n = Math.min(this.parts.length, 255); this.parts[n] = name; }
     this.part = n;
@@ -204,7 +208,7 @@ class Reader {
 }
 
 // --- as a worker: {url} comes in, {share} goes out while it reads, then {plate} or {error} ---
-if (typeof self !== "undefined" && self.postMessage && !self.document) self.onmessage = async ({ data }) => {
+if (typeof self !== "undefined" && self.postMessage && !self.document && !self.borrowed) self.onmessage = async ({ data }) => {
   try {
     const r = await fetch(data.url);
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || `Error ${r.status}`);
@@ -221,4 +225,4 @@ if (typeof self !== "undefined" && self.postMessage && !self.document) self.onme
     self.postMessage({ plate: p }, [p.shell.bytes, p.inside.bytes]);
   } catch (e) { self.postMessage({ error: e.message || String(e) }); }
 };
-if (typeof module !== "undefined") module.exports = { Reader, KINDS, SCALE, SHIFT };      // for the tests
+if (typeof module !== "undefined") module.exports = { Reader, KINDS, SCALE, SHIFT, modelOf };      // for the tests

@@ -9,6 +9,9 @@ use a copy of its LAN Mode code (lan.py), because Pi Slicer can't send those.
 Spoolman (github.com/Donkie/Spoolman) knows the spools. SpoolTag and Rinkhals
 tie each ACE slot to a Spoolman spool number, which the printer reports.
 """
+import contextlib
+import json
+import re
 import time
 
 import httpx
@@ -84,6 +87,32 @@ class PiSlicer:
         except httpx.HTTPError:
             raise AddonError("Pi Slicer didn't hand over the file")
 
+    async def take(self, name: str, files: list, counts: list[dict]) -> str:
+        """
+        Hand over the STL files of one plate. Answers the number its page opens them with.
+        files: [(name, path)], counts: [{as_is, mirrored}] in the same order.
+        """
+        await self._call("GET", "/api/features")                 # logs in first: a file can only be sent once
+        with contextlib.ExitStack() as opened:
+            parts = [("files", (n, opened.enter_context(open(path, "rb")), "model/stl")) for n, path in files]
+            try:
+                r = await self.http.post("/api/plate", files=parts, data={"plan": json.dumps({"name": name, "parts": counts})})
+                if r.status_code in (404, 405):                  # Pi Slicer before 0.4.0 takes one model, and only as it is
+                    if len(files) > 1 or counts[0]["mirrored"]:
+                        raise AddonError("Pi Slicer needs its 0.4.0 update first, to take several parts or a mirrored one")
+                    parts[0][1][1].seek(0)
+                    r = await self.http.post("/api/upload", files=[("file", parts[0][1])])
+                if r.is_error:
+                    raise AddonError(f"Pi Slicer didn't take the files: {_why(r)}")
+                up = str(r.json()["upload_id"])
+            except httpx.HTTPError:
+                raise AddonError("Pi Slicer isn't answering")
+            except (ValueError, KeyError, TypeError):
+                raise AddonError("Pi Slicer gave an answer that makes no sense here")
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", up):
+            raise AddonError("Pi Slicer gave an answer that makes no sense here")
+        return up
+
     async def pieces(self, job_id: str):
         """The same file for someone who wants to read along. Errors come before the first piece."""
         await self._call("GET", f"/api/jobs/{job_id}")
@@ -99,6 +128,13 @@ class PiSlicer:
             finally:
                 await r.aclose()
         return run()
+
+
+def _why(r: httpx.Response) -> str:
+    try:
+        return str(r.json()["detail"])
+    except (ValueError, KeyError, TypeError):
+        return f"error {r.status_code}"
 
 
 class Spoolman:

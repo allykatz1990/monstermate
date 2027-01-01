@@ -5,13 +5,14 @@ projects.py: sliced files from your computer, sorted into projects and stages.
   data/projects/<project>/files/<stage>/...  the G-code, in the folders you uploaded
   data/projects/<project>/thumbs/<id>        each file's picture
   data/projects/<project>/bases/<stage>/...  slicer projects (.3mf), to download again later
+  data/projects/<project>/models/<stage>/... the parts themselves (.stl), to slice again in Pi Slicer
   data/projects/<project>/docs/<stage>/...   your guides and notes (.md)
 
 A "stage" is a folder: "batch one" in a zip becomes the stage "batch one". Two files
 with the same name in different stages are two different files.
 
-The three kinds are told apart by their ending, whichever way they come in. Only G-code
-counts as a plate: project.json lists the others under "bases" and "docs", so whatever
+The four kinds are told apart by their ending, whichever way they come in. Only G-code
+counts as a plate: project.json lists the others under "bases", "models" and "docs", so whatever
 reads its "files" (this app, or another one) never takes them for something to print.
 
 Files come in one by one or in a zip. Both are written to the disk as they arrive,
@@ -63,6 +64,7 @@ def start() -> None:
         except (OSError, ValueError) as e:
             print(f"Project {f.parent.name} can't be read: {e}")
     _running.clear()
+    threading.Thread(target=_learn_parts, daemon=True, name="parts").start()
     try:
         _running.update(json.loads(RUNNING.read_text()))
     except (OSError, ValueError):
@@ -87,9 +89,12 @@ def get(pid: str) -> dict:
 
 
 def shelf(name: str) -> str | None:
-    """Where a file belongs, by its ending: "files" (plates), "bases" or "docs". Also the folder's name."""
+    """Where a file belongs, by its ending: "files" (plates), "bases", "models" or "docs". Also the folder's name."""
     name = name.lower()
-    return "files" if name.endswith(ENDINGS) else "bases" if name.endswith(".3mf") else "docs" if name.endswith((".md", ".markdown")) else None
+    for on, ends in (("files", ENDINGS), ("bases", ".3mf"), ("models", ".stl"), ("docs", (".md", ".markdown"))):
+        if name.endswith(ends):
+            return on
+    return None
 
 
 def file(pid: str, fid: str, on: str = "files") -> dict:
@@ -135,7 +140,7 @@ def _part(text: str) -> str:
 
 def split(path: str) -> tuple[str, ...] | None:
     """
-    'a\\b/c.gcode' -> ('a', 'b', 'c.gcode'). None for what isn't G-code, 3MF or Markdown. A path that
+    'a\\b/c.gcode' -> ('a', 'b', 'c.gcode'). None for any other kind of file. A path that
     points outside its own folder is refused, and with it the whole upload: no
     slicer or zip program makes one by accident.
     """
@@ -168,8 +173,8 @@ def places(paths: list, p: dict) -> list:
     outer folders go, so a readme lying next to them doesn't change what the stages are called.
     """
     real = [x for x in paths if x]
-    lead = next((found for on in ("files", "bases", "docs") if (found := [x for x in real if shelf(x[-1]) == on])), [])
-    n = unwrap(lead, not (p["files"] or p.get("bases")))
+    lead = next((found for on in ("files", "bases", "models", "docs") if (found := [x for x in real if shelf(x[-1]) == on])), [])
+    n = unwrap(lead, not (p["files"] or p.get("bases") or p.get("models")))
     outer = lead[0][:n] if lead else ()
     return [x and (x[n:] if x[:n] == outer and len(x) > n else x) for x in paths]
 
@@ -243,6 +248,30 @@ def _bases(p: dict) -> list[dict]:
     return sorted(out, key=lambda b: (natural(b["folder"]), natural(b["title"])))
 
 
+def _models(p: dict) -> tuple[list[dict], dict[str, list]]:
+    """
+    The STL files, each with the plates its part is on ("on"), and for every plate the parts
+    it holds: {plate: [{name, count, stls}]}. The link is the name alone: the slicer writes
+    the name of each model it put on the plate into the G-code. Several STLs may have one name
+    (an old version in another folder), so a part lists all of them, the newest first. Whether
+    the shape fits too is checked in the browser (static/shape-worker.js), when it matters.
+    """
+    named: dict[str, list[str]] = {}
+    mine = p.get("models", {})
+    for mid in sorted(reversed(mine), key=lambda m: mine[m]["added"], reverse=True):       # of the same second, the last one first
+        named.setdefault(threemf.plain(gcode._model(mine[mid]["name"])), []).append(mid)
+    plates, on = {}, {mid: [] for mid in mine}
+    for fid, f in p["files"].items():
+        plates[fid] = [{"name": n, "count": c, "stls": named.get(threemf.plain(n), [])}
+                       for n, c in sorted((f.get("parts") or {}).items(), key=lambda x: natural(x[0]))]
+        for part in plates[fid]:
+            for mid in part["stls"]:
+                on[mid].append(fid)
+    out = [{"id": mid, "title": gcode._model(m["name"]), "folder": m["stage"], "on": on[mid], **{k: m[k] for k in ("name", "size", "added")}}
+           for mid, m in mine.items()]
+    return sorted(out, key=lambda m: (natural(m["folder"]), natural(m["title"]))), plates
+
+
 def _docs(p: dict) -> list[dict]:
     out = [{"id": did, "title": doc_title(d["name"]), "folder": d["stage"], "version": d["md5"][:8], **{k: d[k] for k in ("name", "size", "added")}}
            for did, d in p.get("docs", {}).items()]
@@ -253,13 +282,15 @@ def detail(pid: str) -> dict:
     with _lock:
         p = get(pid)
         stages, bases, notes = [], _bases(p), p.get("notes", {})
+        models, parts = _models(p)
         for s in _stages(p):
             files = sorted(((fid, f) for fid, f in p["files"].items() if f["stage"] == s), key=lambda x: natural(shown(x[1])))
             stages.append({"name": s, "note": notes.get(s), **_totals(f for _, f in files),
-                           "items": [{"id": fid, "title": shown(f), "slicer_title": title(f["name"]), "bases": [b["id"] for b in bases if fid in b["for"]], **{k: f.get(k) for k in (
+                           "items": [{"id": fid, "title": shown(f), "slicer_title": title(f["name"]), "bases": [b["id"] for b in bases if fid in b["for"]],
+                            "parts": parts[fid], **{k: f.get(k) for k in (
                                "name", "seconds", "grams", "material", "color", "printed", "last", "thumb", "size")}} for fid, f in files]})
         return {"id": pid, "name": p["name"], "note": p.get("note"), **_totals(p["files"].values()), "stages": stages,
-                "bases": bases, "docs": _docs(p), "work": work.get(pid)}
+                "bases": bases, "models": models, "docs": _docs(p), "work": work.get(pid)}
 
 
 # --- your changes ---------------------------------------------------------------------------------
@@ -350,6 +381,18 @@ def _know_parts(pid: str, fid: str) -> None:
             if now["md5"] == f["md5"]:           # it may have been replaced meanwhile
                 now["parts"] = found
                 _save(pid)
+
+
+def _learn_parts() -> None:
+    """Once after an update: read the parts of plates that were added before every plate got them. In a thread of its own."""
+    for pid in list(_all):
+        for fid, f in list(_all.get(pid, {}).get("files", {}).items()):
+            if f.get("parts") is None:
+                try:
+                    _know_parts(pid, fid)
+                except ProjectError:             # deleted meanwhile, or gone from the disk
+                    pass
+                time.sleep(0.05)                  # a print may be running: no hurry
 
 
 def suggest(pid: str, fid: str) -> str:
@@ -473,17 +516,16 @@ class Incoming:
         if not self.plate:
             return self._keep_other(pid, stage, name, md5)
         info, picture = gcode.read(self.path, self.tools.seen)
-        on_plate = gcode.parts(self.path) if old and old.get("label_by") == "parts" else {}
+        on_plate = gcode.parts(self.path)
         with _lock:
             get(pid)                              # it may have been deleted meanwhile
             fid = fid or secrets.token_hex(5)
             # A changed file under an old name was sliced again: it hasn't been printed yet.
             f = {"stage": stage, "name": name, "size": self.size, "md5": md5, "added": _now(), "printed": None,
-                 "last": None, "remote": None, "thumb": bool(picture), **info}
+                 "last": None, "remote": None, "thumb": bool(picture), "parts": on_plate, **info}
             if old and old.get("label"):         # sliced again: your name stays, one made from the parts is made anew
                 f["label"], f["label_by"] = old["label"], old["label_by"]
                 if old["label_by"] == "parts":
-                    f["parts"] = on_plate
                     if _from_parts(f):
                         f["label"] = _from_parts(f)
                     else:
@@ -499,7 +541,7 @@ class Incoming:
 
 
     def _keep_other(self, pid: str, stage: str, name: str, md5: str) -> bool:
-        """A 3MF or an .md file. A newer one under the same name takes the old one's place."""
+        """A 3MF, an STL or an .md file. A newer one under the same name takes the old one's place."""
         on = shelf(name)
         f = {"stage": stage, "name": name, "size": self.size, "md5": md5, "added": _now()}
         if on == "bases":
@@ -521,7 +563,7 @@ async def receive(stream, pid: str, path: str, size: int) -> bool:
     """One file, straight from the browser to the disk."""
     parts = split(path)
     if not parts:
-        raise ProjectError("Only G-code, 3MF and .md files can be added")
+        raise ProjectError("Only G-code, 3MF, STL and .md files can be added")
     get(pid)
     room_for(size)
     inc = Incoming(parts[-1])
@@ -573,7 +615,7 @@ def _look_into(path: pathlib.Path, pid: str) -> list[tuple[str, tuple[str, ...]]
         raise ProjectError("That isn't a zip file, or it's damaged")
     infos = [(i, p) for i, p in infos if p and not (shelf(p[-1]) == "docs" and i.file_size > MOST_DOC)]
     if not infos:
-        raise ProjectError("There are no G-code, 3MF or .md files in that zip")
+        raise ProjectError("There are no G-code, 3MF, STL or .md files in that zip")
     if any(i.flag_bits & 1 for i, _ in infos):
         raise ProjectError("That zip has a password. Make one without.")
     room_for(sum(i.file_size for i, _ in infos))
@@ -627,15 +669,15 @@ class _Pipe:
         return out
 
 
-def bases_zip(pid: str):
+def all_zip(pid: str, on: str):
     """
-    Every 3MF of a project in one zip, in its folders, made while it is being sent: no
-    second copy on the disk, and no work for the Pi, because a 3MF is packed already.
+    Every 3MF or STL of a project in one zip, in its folders, made while it is being sent:
+    no second copy on the disk, and little work for the Pi, because nothing is packed again.
     """
     with _lock:
-        todo = [(f"{b['stage']}/{b['name']}".lstrip("/"), disk(pid, b, "bases")) for b in get(pid).get("bases", {}).values()]
+        todo = [(f"{b['stage']}/{b['name']}".lstrip("/"), disk(pid, b, on)) for b in get(pid).get(on, {}).values()]
     if not todo:
-        raise ProjectError("This project has no 3MF files")
+        raise ProjectError("There are no files to download")
     return _zip(todo)
 
 
@@ -651,6 +693,20 @@ def _zip(todo: list):
                     out.write(chunk)
                     yield pipe.take()
     yield pipe.take()
+
+
+def to_slice(pid: str, wanted: list[dict]) -> tuple[list[tuple[str, pathlib.Path]], list[dict]]:
+    """[{id, as_is, mirrored}] -> the STL files with their names, and how many of each. Parts set to 0 stay home."""
+    files, counts = [], []
+    for w in wanted:
+        n, m = (max(0, min(int(w.get(k) or 0), 50)) for k in ("as_is", "mirrored"))
+        if n + m:
+            path = there(pid, str(w.get("id")), "models")
+            files.append((path.stem + ".stl", path))
+            counts.append({"as_is": n, "mirrored": m})
+    if not files:
+        raise ProjectError("Set at least one part to 1 or more")
+    return files, counts
 
 
 # --- which file is on which printer ---------------------------------------------------------------------

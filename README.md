@@ -6,7 +6,7 @@ A small companion for [FDM Monster](https://github.com/fdm-monster/fdm-monster) 
 - **One camera, many viewers:** an ESP32 camera can only feed one viewer at a time. MonsterMate connects to it once and passes the picture on to everyone, FDM Monster included.
 - **What's in the ACE:** each slot's material and color, the Spoolman spool in it and the grams left (tagged with [SpoolTag](https://github.com/allykatz1990/spooltag) or any app that sets the slot's spool). A warning shows when the ACE drops out, with the time and the layer.
 - **Send files from [Pi Slicer](https://github.com/allykatz1990/pislicer) to a free printer:** pick the ACE slot, and level the bed, run flow calibration or dry the filament with it. It never sends to a busy printer, and nothing starts by itself.
-- **Projects:** upload sliced files from your computer, as a zip, a folder or one by one. Folders become stages, each file shows its picture, time and grams, and a file is checked off when its print finishes. You always see how many files, hours and grams are left. The slicer's 3MF files are kept with them, and so are your notes and .md guides.
+- **Projects:** upload sliced files from your computer, as a zip, a folder or one by one. Folders become stages, each file shows its picture, time and grams, and a file is checked off when its print finishes. You always see how many files, hours and grams are left. The slicer's 3MF files and the parts' STL files are kept with them, and so are your notes and .md guides.
 - **3D view:** look at any sliced plate from all sides, and go through it layer by layer, on a phone too.
 - **Several printers:** any mix of Moonraker printers. The ACE parts only show for a printer that has one.
 - **Gentle on the printer:** one small question every few seconds, no websocket, and never the printer's own webcam. A Kobra S1's processor is easily overloaded, and that has been linked to its ACE dropping out mid-print.
@@ -87,10 +87,19 @@ Boat.zip
 - Adding the same zip or folder again only brings in what's new. A file that was sliced again replaces the old one and is open again.
 - **Names:** a slicer names a plate after its first part, which hides the rest. **Rename** takes any name, or makes one from the parts on the plate, like `Plate 11: hull_3, lid_1`. **Name plates by their parts**, at the bottom of a project, does all of them at once and leaves the ones you named yourself. The file and the name of a plate the printer already got don't change.
 - **Checking off:** by hand, or by itself when the printer was seen printing that file and then reports it complete. A cancelled or failed print stays open. This works for prints started here, or with **Send only** and then on the printer's own screen.
-- G-code, 3MF and .md files are taken from a zip, and everything else is left out. A zip with paths that point outside it is refused, and nothing is unpacked unless 5 GB of disk stays free (`TIMELAPSE_MIN_FREE_GB`).
+- G-code, 3MF, STL and .md files are taken from a zip, and everything else is left out. A zip with paths that point outside it is refused, and nothing is unpacked unless 5 GB of disk stays free (`TIMELAPSE_MIN_FREE_GB`).
 - The files are in `data/projects`. Deleting a project on the page deletes them there, never on your computer.
 
 A project file goes to a Kobra with an ACE the same way Pi Slicer sends one: over the printer's LAN Mode, which has to be on. The printer then downloads the file from MonsterMate. The file has to use one filament; for more, use **Send only** and pick the slots on the printer's screen.
+
+### STL files, and slicing a plate again
+
+An `.stl` in a zip or folder goes to the project's **STL files**. There you can download it, or send it to Pi Slicer.
+
+- **Each one finds its plates by its name.** The slicer writes the name of every part into the G-code, so `hull_3.stl` belongs to each plate that has a `hull_3` on it. An STL that's on no plate is kept and says so, and the page lists the parts that have no STL yet.
+- **Slice** on a plate lists its parts, each with its STL and how many. **Open in Pi Slicer** then opens Pi Slicer in a new tab with all of them on one plate, where you pick the filament and settings and slice. Several parts or a mirrored one need Pi Slicer 0.4.0 or newer.
+- **Mirrored parts** have the same name in the G-code as the normal ones. So your browser compares the shape that was printed with the STL, from above and from below, and sets how many were mirrored. With two STLs of one name, it takes the one that fits the plate.
+- **Where that can go wrong:** an STL that was renamed doesn't find its plate, so pick it from the list. One that was changed since, or that was scaled or laid on another side in the slicer, doesn't match the print, and the page says so. A difference that's only inside the part can't be seen. Names need *Label objects* or *Exclude objects* to be on in the slicer, as Orca-family slicers have it.
 
 ### 3MF files
 
@@ -167,6 +176,8 @@ Python (FastAPI) and one plain web page, no build step.
 | `app/config.py` | every setting |
 | `app/main.py` | the web server and its API |
 | `app/static/app.js` | the page |
+| `app/static/models.js` | STL files, and handing a plate to Pi Slicer |
+| `app/static/shape-worker.js` | compares a printed part with an STL, in the browser |
 | `app/static/docs.js` | guides, notes and 3MF files on the page |
 | `app/static/viewer.js`, `gcode-worker.js` | the 3D view, and its reading of the G-code |
 | `app/static/vendor/` | [marked](https://github.com/markedjs/marked) (MIT) and [DOMPurify](https://github.com/cure53/DOMPurify) (Apache-2.0), unchanged, so nothing is loaded from the internet |

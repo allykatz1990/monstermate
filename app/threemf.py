@@ -86,8 +86,13 @@ def _near(a: str, b: str) -> bool:
     return x == y or (n > 0 and x[:n] == y[:n])
 
 
+def plain(name: str) -> str:
+    """A model's name the way it can be compared: some slicers turn spaces and dots into underscores."""
+    return re.sub(r"[^a-z0-9]", "", name.lower())
+
+
 def _same_parts(a: dict, b: dict) -> bool:
-    flat = lambda d: sorted((re.sub(r"[^a-z0-9]", "", k.lower()), n) for k, n in d.items())
+    flat = lambda d: sorted((plain(k), n) for k, n in d.items())
     return bool(a) and bool(b) and flat(a) == flat(b)
 
 

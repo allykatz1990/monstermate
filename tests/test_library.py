@@ -4,6 +4,7 @@ import json
 import pathlib
 import re
 import shutil
+import struct
 import subprocess
 import zipfile
 
@@ -31,7 +32,7 @@ MIX = {"full/batch one/1229-2053-lid_1_plate(02)_PETG_0.2_1h.gcode": on_plate("l
        "full/batch two/1229-2053-lid_1_plate(02)_PETG_0.2_1h.gcode": on_plate("lid_1.stl_id_0_copy_0", "hull_5.stl_id_1_copy_0"),
        "full/batch one/lid_1_plate(02).3mf": slicer_project(["lid_1.stl", "hull_4.stl"]),
        "full/batch two/Plate 2.3MF": slicer_project(["lid_1.stl", "hull_5.stl"]),
-       "full/odd one.3mf": b"not really a zip", "full/batch one/plate-2-notes.md": b"Slow down.", "build_instructions.md": GUIDE, "full/a.stl": b"x"}
+       "full/odd one.3mf": b"not really a zip", "full/batch one/plate-2-notes.md": b"Slow down.", "build_instructions.md": GUIDE, "full/a.step": b"x"}
 
 
 # --- which plate a 3MF belongs to -------------------------------------------------------
@@ -156,6 +157,132 @@ def test_notes(send_rig):
     note(" "), note("", "batch one")
     p = look(send_rig, pid)
     assert p["note"] is None and p["stages"][0]["note"] is None
+
+
+# --- STL files: on which plates they are, and off to Pi Slicer ----------------------------------
+
+STLS = {"parts/hull_3.stl": b"hull", "parts/Lid 1.STL": b"lid", "old/hull_3.stl": b"older", "parts/seat.stl": b"seat"}
+PAIR = {"a/p1.gcode": on_plate("hull_3.stl_id_0_copy_0", "hull_3.stl_id_0_copy_1", "lid_1.stl_id_1_copy_0", "rail.stl_id_2_copy_0"), "b/p2.gcode": plate()}
+
+
+def test_stl_files_find_their_plates(send_rig):
+    pid = new(send_rig)
+    add_zip(send_rig, pid, PAIR)
+    for path in ("old/hull_3.stl", "parts/hull_3.stl", "parts/Lid 1.STL", "parts/seat.stl"):
+        assert send_rig.app.put(f"/api/projects/{pid}/file", params={"path": path}, content=STLS[path]).json() == {"added": True}
+    p = look(send_rig, pid)
+    by = {(m["folder"], m["title"]): m for m in p["models"]}
+    one, two = (s["items"][0] for s in p["stages"])
+    assert [(x["name"], x["count"]) for x in one["parts"]] == [("hull_3", 2), ("lid_1", 1), ("rail", 1)] and two["parts"] == []
+    # two files of one name: the one added last comes first. A space in the file's name is an underscore in the G-code
+    assert [x["stls"] for x in one["parts"]] == [[by["parts", "hull_3"]["id"], by["old", "hull_3"]["id"]], [by["parts", "Lid 1"]["id"]], []]
+    assert by["parts", "hull_3"]["on"] == by["old", "hull_3"]["on"] == [one["id"]] and by["parts", "seat"]["on"] == []
+    # plates stay plates, for those who read along
+    stored = json.loads((send_rig.data / "projects" / pid / "project.json").read_text())
+    assert len(stored["files"]) == 2 and not list((send_rig.data / "projects" / pid / "files").rglob("*.[sS][tT][lL]"))
+    assert send_rig.app.get("/api/projects").json()["projects"][0]["files"] == 2
+    z = zipfile.ZipFile(io.BytesIO(send_rig.app.get(f"/api/projects/{pid}/models.zip").content))
+    assert z.testzip() is None and {n: z.read(n) for n in z.namelist()} == STLS
+    assert send_rig.app.get(f"/api/projects/{pid}/models/{by['parts', 'seat']['id']}/file").content == b"seat"
+    plan = send_rig.app.post(f"/api/projects/{pid}/plan", json=[{"path": "parts/seat.stl", "size": 4}]).json()
+    assert [x["path"] for x in plan] == ["parts/seat.stl"]
+    send_rig.app.post(f"/api/projects/{pid}/models/{by['parts', 'seat']['id']}/delete", json={}).raise_for_status()
+    assert len(look(send_rig, pid)["models"]) == 3
+
+
+def test_plates_from_before_learn_their_parts(send_rig):
+    """Up to 0.5.0 a plate's parts were only read when it was renamed. After the update they are read by themselves."""
+    pid = new(send_rig)
+    add_zip(send_rig, pid, PAIR)
+    send_rig.stop("app")
+    path = send_rig.data / "projects" / pid / "project.json"
+    stored = json.loads(path.read_text())
+    for f in stored["files"].values():
+        del f["parts"]
+    path.write_text(json.dumps(stored))
+    send_rig.start_app()
+    wait_for(lambda: look(send_rig, pid)["stages"][0]["items"][0]["parts"], what="the parts")
+
+
+def test_handing_a_plate_to_pi_slicer(send_rig):
+    pid = new(send_rig)
+    add_zip(send_rig, pid, {**PAIR, **STLS})
+    ids = {(m["folder"], m["title"]): m["id"] for m in look(send_rig, pid)["models"]}
+    ask = lambda *parts: send_rig.app.post(f"/api/projects/{pid}/slice", json={"name": "Plate 1", "parts": [dict(zip(("id", "as_is", "mirrored"), x)) for x in parts]})
+    hull, lid, seat = ids["parts", "hull_3"], ids["parts", "Lid 1"], ids["parts", "seat"]
+    r = ask((hull, 1, 1), (lid, 1, 0), (seat, 0, 0)).json()
+    assert r["path"] == "/?upload=up1" and r["pislicer"].startswith("http://")
+    taken = lambda: send_rig.add.get("/taken").json()
+    assert taken() == [{"plan": {"name": "Plate 1", "parts": [{"as_is": 1, "mirrored": 1}, {"as_is": 1, "mirrored": 0}]},
+                        "files": [["hull_3.stl", "hull"], ["Lid 1.stl", "lid"]]}]
+    for parts, why in (([(hull, 0, 0)], "at least one"), ([("nope", 1, 0)], "No such file"), ([(hull, "x", 0)], "number")):
+        bad = ask(*parts)
+        assert bad.status_code in (400, 404, 409) and why in bad.json()["detail"], bad.text
+    send_rig.add.post("/fake/set", json={"refuse": "hull_3.stl can't be read"})
+    assert "can't be read" in ask((hull, 1, 0)).json()["detail"]
+    # a Pi Slicer that wasn't updated yet: one part as it is still works, and the rest says what's needed
+    send_rig.add.post("/fake/set", json={"refuse": "", "old": True})
+    assert ask((hull, 1, 0)).json()["path"] == "/?upload=up2" and taken()[1] == {"plan": None, "files": [["hull_3.stl", "hull"]]}
+    assert all("0.4.0" in ask(*x).json()["detail"] for x in ([(hull, 0, 1)], [(hull, 1, 0), (lid, 1, 0)])) and len(taken()) == 2
+    send_rig.stop("addons")
+    assert "isn't answering" in ask((hull, 1, 0)).json()["detail"]
+
+
+def step(flip=False, turn=0, tall=3.0) -> list:
+    """Two blocks in an L, one higher than the other, as (corner, corner, top). From above it has a left and a right version."""
+    s = -1 if flip else 1
+    out = [sorted((s * a, s * b)) + [c, d, h] for a, b, c, d, h in ((0, 40, 0, 10, 2.0), (0, 10, 10, 30, tall))]
+    return [sorted((-d, -c)) + [a, b, h] for a, b, c, d, h in out] if turn else out
+
+
+def printed(name, blocks, x, y) -> str:
+    """Those blocks as a slicer would print them, in 0.2 mm layers."""
+    out = []
+    for n in range(1, 16):
+        out.append(f";LAYER_CHANGE\n;HEIGHT:0.2\nG1 Z{n * 0.2:.1f}\nEXCLUDE_OBJECT_START NAME={name}\n;TYPE:Outer wall")
+        for a, b, c, d, h in blocks:
+            if n * 0.2 <= h + 0.01:
+                v = c + 0.2
+                while v < d:
+                    out.append(f"G1 X{x + a + 0.2:.2f} Y{y + v:.2f}\nG1 X{x + b - 0.2:.2f} E1")
+                    v += 0.4
+        out.append(f"EXCLUDE_OBJECT_END NAME={name}")
+    return "\n".join(out)
+
+
+def stl(blocks) -> bytes:
+    """Boxes as a binary STL."""
+    t = b""
+    for a, b, c, d, h in blocks:
+        p = [(x, y, z) for z in (5, 5 + h) for x, y in ((a, c), (b, c), (b, d), (a, d))]       # not standing on zero: no slicer minds
+        for q in ((0, 1, 2, 3), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)):
+            for tri in ((q[0], q[1], q[2]), (q[0], q[2], q[3])):
+                t += struct.pack("<12fH", 0, 0, 0, *(v for i in tri for v in p[i]), 0)
+    return bytes(80) + struct.pack("<I", len(t) // 50) + t
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="needs Node.js")
+def test_telling_mirrored_parts_apart(tmp_path):
+    """The browser's shape check, run in Node: turned parts, mirrored ones, another version, and one that looks the same both ways."""
+    bar = [[0, 30, 0, 12, 3.0]]
+    (tmp_path / "a.gcode").write_text("M83\n" + "\n".join((
+        printed("ell.stl_id_0_copy_0", step(), 20, 20), printed("ell.stl_id_0_copy_1", step(turn=1), 120, 20),
+        printed("ell.stl_id_0_copy_2", step(flip=True), 120, 100), printed("ell.stl_id_0_copy_3", step(flip=True, turn=1), 220, 150),
+        printed("bar.stl_id_1_copy_0", bar, 20, 200))))
+    (tmp_path / "ell.stl").write_bytes(stl(step()))
+    (tmp_path / "old.stl").write_bytes(stl(step(tall=1.0)))
+    (tmp_path / "bar.stl").write_bytes(stl(bar))
+    script = f"""const S = require({json.dumps(str(ROOT / "app/static/shape-worker.js"))}), {{ Reader }} = require({json.dumps(str(ROOT / "app/static/gcode-worker.js"))});
+    const fs = require("fs"), read = (n) => new Uint8Array(fs.readFileSync(process.argv[1] + "/" + n)), one = (n) => ({{ t: S.readStl(read(n).buffer) }});
+    const all = {{ ell: one("ell.stl"), old: one("old.stl"), bar: one("bar.stl") }};
+    const go = (ell) => {{ const r = new Reader({{ apart: true }}); r.feed(read("a.gcode")); return S.judge(r.end(), {{ all, for: {{ ell, bar: ["bar"] }} }}).map((p) => [p.model, p.stl, p.mirrored, p.fits, p.sure]); }};
+    console.log(JSON.stringify([go(["old", "ell"]), go(["old"])]));"""
+    out = subprocess.run(["node", "-e", script, str(tmp_path)], capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0, out.stderr
+    right, wrong = json.loads(out.stdout)
+    assert right == [["ell", "ell", False, True, True], ["ell", "ell", False, True, True], ["ell", "ell", True, True, True], ["ell", "ell", True, True, True],
+                     ["bar", "bar", False, True, False]]
+    assert [x[3] for x in wrong] == [False] * 4 + [True]
 
 
 # --- the page and the 3D view ------------------------------------------------------------------

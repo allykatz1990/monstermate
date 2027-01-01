@@ -5,18 +5,19 @@ Spoolman's API. It has a password, like a Pi Slicer that is locked.
 
 Run:  python tests/fake_addons.py 8090 http://127.0.0.1:7125
 """
+import json
 import sys
 import time
 
 import httpx
 import uvicorn
-from fastapi import FastAPI, Form, Request
+from fastapi import FastAPI, File, Form, Request, UploadFile
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 
 PRINTER = sys.argv[2]
 app = FastAPI()
-S = {"kobra_s1": True, "ace_ok": True, "slow": 0, "refuse": "", "dry_refuse": ""}
-SENT, DRIED = [], []
+S = {"kobra_s1": True, "ace_ok": True, "slow": 0, "refuse": "", "old": False, "dry_refuse": ""}
+SENT, DRIED, TAKEN = [], [], []
 SLOTS = [{"index": 0, "type": "PETG", "color": "FFFFFF", "empty": False, "loaded": False},
          {"index": 1, "type": "ASA", "color": "010101", "empty": False, "loaded": True},
          {"index": 2, "type": "", "color": "808080", "empty": True, "loaded": False},
@@ -52,6 +53,27 @@ def settings():
 @app.get("/api/features")
 def features():
     return {"kobra_s1": S["kobra_s1"]}
+
+
+@app.post("/api/plate")
+def take_plate(files: list[UploadFile] = File(...), plan: str = Form(...)):
+    if S["old"]:                                     # Pi Slicer 0.3.1 has no such page
+        return JSONResponse({"detail": "Not Found"}, 404)
+    if S["refuse"]:
+        return JSONResponse({"detail": S["refuse"]}, 400)
+    TAKEN.append({"plan": json.loads(plan), "files": [[f.filename, f.file.read().decode("latin-1")] for f in files]})
+    return {"upload_id": f"up{len(TAKEN)}", "name": json.loads(plan)["name"], "size": 1}
+
+
+@app.post("/api/upload")
+def take_one(file: UploadFile = File(...)):
+    TAKEN.append({"plan": None, "files": [[file.filename, file.file.read().decode("latin-1")]]})
+    return {"upload_id": f"up{len(TAKEN)}", "name": file.filename, "size": 1}
+
+
+@app.get("/taken")
+def taken():
+    return TAKEN
 
 
 @app.get("/api/profiles")

@@ -18,14 +18,15 @@ JSON API.
   POST /api/projects                       {name}: a new project
   GET  /api/projects/{project}             its stages and files
   POST /api/projects/{project}/plan        [{path, size}]: where a folder's files will go
-  PUT  /api/projects/{project}/file?path=  one G-code, 3MF or .md file, as the plain request body
+  PUT  /api/projects/{project}/file?path=  one G-code, 3MF, STL or .md file, as the plain request body
   PUT  /api/projects/{project}/zip         a zip, unpacked in the background
   POST /api/projects/{project}/order       {stage, by}: move a stage up or down
   POST /api/projects/{project}/delete      the project and all its files
   POST /api/projects/{project}/note        {stage, text}: a note on a stage, or on the project without one
-  GET  /api/projects/{project}/bases.zip   all its 3MF files
+  GET  /api/projects/{project}/bases.zip, models.zip   all its 3MF or STL files
+  POST /api/projects/{project}/slice       {name, parts: [{id, as_is, mirrored}]}: hand STL files to Pi Slicer
   POST .../files/{file}/printed, .../delete   GET .../files/{file}/picture, .../gcode
-  GET  .../bases/{file}/file, .../docs/{file}/file   POST .../delete   a 3MF or an .md file
+  GET  .../bases/{file}/file, POST .../delete   a 3MF file; the same under models/ (STL) and docs/ (.md)
   GET  /api/send/{printer}/file/{project}/{file}, POST   the send screen for one of them
   GET  /api/printfile/{word}/{name}        where a Kobra fetches the print it was told to start
   GET  /api/settings, POST /api/settings   printers and add-ons
@@ -45,7 +46,7 @@ from .addons import AddonError
 from .camera import BOUNDARY
 from .watcher import Watchers
 
-VERSION = "0.5.0"
+VERSION = "0.6.0"
 STATIC = pathlib.Path(__file__).parent / "static"
 watchers = Watchers()
 
@@ -280,8 +281,29 @@ async def project_note(pid: str, request: Request):
 
 @app.get("/api/projects/{pid}/bases.zip")
 def project_bases(pid: str):
-    return StreamingResponse(projects.bases_zip(pid), media_type="application/zip",
-                             headers={"Content-Disposition": f'attachment; filename="{config.slug(projects.get(pid)["name"], 80)}-3mf.zip"'})
+    return _all_of(pid, "bases", "3mf")
+
+
+@app.get("/api/projects/{pid}/models.zip")
+def project_models(pid: str):
+    return _all_of(pid, "models", "stl")
+
+
+def _all_of(pid: str, on: str, word: str) -> StreamingResponse:
+    return StreamingResponse(projects.all_zip(pid, on), media_type="application/zip",
+                             headers={"Content-Disposition": f'attachment; filename="{config.slug(projects.get(pid)["name"], 80)}-{word}.zip"'})
+
+
+@app.post("/api/projects/{pid}/slice")
+async def project_slice(pid: str, request: Request):
+    """Nothing is sliced yet: Pi Slicer keeps the files, and its page opens with them for you to choose the rest."""
+    body = await request.json()
+    try:
+        files, counts = projects.to_slice(pid, body.get("parts") or [])
+    except (TypeError, ValueError, AttributeError):
+        raise HTTPException(400, "How many of each part has to be a number")
+    up = await watchers.slicer.take(str(body.get("name") or "")[:120], files, counts)
+    return {"pislicer": watchers.slicer.url, "path": f"/?upload={up}"}
 
 
 def _plain(path: pathlib.Path, save: bool = False) -> FileResponse:
@@ -295,7 +317,7 @@ def _plain(path: pathlib.Path, save: bool = False) -> FileResponse:
 
 @app.get("/api/projects/{pid}/{on}/{fid}/file")
 def project_other(pid: str, on: str, fid: str, download: int = 0):
-    return _plain(projects.there(pid, fid, _other(on)), bool(download) or on == "bases")
+    return _plain(projects.there(pid, fid, _other(on)), bool(download) or on != "docs")
 
 
 @app.post("/api/projects/{pid}/{on}/{fid}/delete")
@@ -305,7 +327,7 @@ def project_other_delete(pid: str, on: str, fid: str):
 
 
 def _other(on: str) -> str:
-    if on not in ("bases", "docs"):
+    if on not in ("bases", "models", "docs"):
         raise HTTPException(404, "No such file")
     return on
 

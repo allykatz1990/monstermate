@@ -82,7 +82,7 @@ def test_names_order_and_paths():
         ["batch 0", "batch one", "batch two", "batch three", "batch 3.5", "batch four", "batch five", "batch ten", "extras"]
     assert projects.title("1229-2114-chair_seat_pad_plate(06)_PETG_0.2_8h59m16s.gcode") == "chair_seat_pad_plate(06)"
     assert projects.title("box_x1_0-20mm.gcode") == "box_x1_0-20mm"
-    assert projects.split("a\\b/c d.GCODE") == ("a", "b", "c d.GCODE") and projects.split("a/b.stl") is None and projects.split("a/.\x00./b.gcode") is None
+    assert projects.split("a\\b/c d.GCODE") == ("a", "b", "c d.GCODE") and projects.split("a/b.step") is None and projects.split("a/.\x00./b.gcode") is None
     for bad in ("../x.gcode", "a/../../x.gcode", "/etc/x.gcode", "C:\\x.gcode", "a\\..\\x.gcode"):
         with pytest.raises(projects.ProjectError):
             projects.split(bad)
@@ -125,7 +125,7 @@ def test_a_zip_becomes_a_project_with_stages(send_rig):
 def test_bad_zips_are_refused_whole(send_rig):
     pid = new(send_rig)
     for files, words in (({"ok/a.gcode": plate(), "../../evil.gcode": plate()}, "outside"), ({"/tmp/evil.gcode": plate()}, "outside"),
-                         ({"a.stl": b"x"}, "no G-code"), (b"not a zip", "isn't a zip")):
+                         ({"a.step": b"x"}, "no G-code"), (b"not a zip", "isn't a zip")):
         r = add_zip(send_rig, pid, files)
         assert r.status_code == 409 and words in r.json()["detail"], r.text
     # a zip that says it is little and holds a lot: unpacking stops at what it said
