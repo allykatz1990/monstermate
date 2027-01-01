@@ -18,9 +18,11 @@ import datetime
 import json
 import os
 import pathlib
+import re
 import shutil
 import signal
 import time
+import traceback
 
 import imageio_ffmpeg
 
@@ -51,6 +53,17 @@ def _read(folder: pathlib.Path) -> dict | None:
         return None
 
 
+def _cut_off(meta: dict, file: str, layer: int | None) -> bool:
+    """Did this time lapse stop in the middle of a print that could go on at this layer?"""
+    ended = meta.get("ended")
+    if meta["status"] not in ("recording", "stopped", "failed") or file != meta["file"]:
+        return False
+    if ended and datetime.datetime.now().astimezone() - datetime.datetime.fromisoformat(ended) > datetime.timedelta(days=1):
+        return False
+    at = meta.get("layer") or 0
+    return at > 1 and bool(layer) and layer >= at - 3 and at < (meta.get("layers") or float("inf"))
+
+
 class Recorder:
     """Takes the stills for one printer. on_status() is called after every poll."""
 
@@ -62,6 +75,10 @@ class Recorder:
         self.last_still = 0.0                          # monotonic clock
         self.seen_at = time.monotonic()                # when this print was first seen
         self.problem = ""                              # shown on the page
+        try:
+            self._rejoin()
+        except Exception:           # noqa: BLE001 - a nicety: two time lapses are better than none
+            traceback.print_exc()
         self._resume()
 
     # --- after a restart -----------------------------------------------------------
@@ -82,6 +99,34 @@ class Recorder:
             elif meta["video_state"] in ("waiting", "making"):
                 self.videos.add(folder)                # the app stopped before its video was done
 
+    def _rejoin(self):
+        """
+        Up to 0.6.0 a print that went on after a power cut got a second time lapse. Found at
+        the start, the newest two are put together again, if the second one clearly is the rest
+        of the first: same file, and every still from where the first one stopped, or higher.
+        """
+        folders = [(f, m) for f in sorted(self.root.iterdir(), reverse=True)[:2] if (m := _read(f))] if self.root.is_dir() else []
+        if len(folders) < 2:
+            return
+        (new, later), (old, first) = folders
+        stills = sorted((new / "frames").glob("f*.jpg"))
+        layers = [n for f in stills if (m := re.search(r"_L(\d+)$", f.stem)) and (n := int(m[1]))]      # 0 is from while it heated up
+        if not layers or not _cut_off(first, later["file"], min(layers)) or later["started"] < (first["ended"] or ""):
+            return
+        n = max((int(f.name[1:7]) for f in (old / "frames").glob("f*.jpg")), default=0)
+        for i, f in enumerate(stills, 1):                    # a second name for the same picture first: nothing is lost if this stops halfway
+            to = old / "frames" / f"f{n + i:06d}{f.name[7:]}"
+            to.unlink(missing_ok=True)
+            try:
+                os.link(f, to)
+            except OSError:                                  # a disk that knows no second names
+                shutil.copy2(f, to)
+        first.update({k: later[k] for k in ("status", "ended", "layer", "layers", "seconds")}, frames=first["frames"] + later["frames"],
+                     missed=first["missed"] + later["missed"], seconds_before=first.get("seconds_before", 0) + first["seconds"],
+                     video=None, video_error="", video_state="none" if later["status"] == "recording" else "waiting")
+        _save(old, first)
+        shutil.rmtree(new)                                   # all its stills are in the older folder now
+
     def _same_print(self, st: dict) -> bool:
         """Is the running print the one in self.folder, and not a new start of the same file?"""
         if st["file"] != self.meta["file"]:
@@ -99,7 +144,10 @@ class Recorder:
         if not st.get("online"):
             return                              # printer off or restarting: wait, don't close anything
         if self.folder and st["state"] in BUSY and not self._same_print(st):
-            self._finish("stopped")             # missed the end of the old print
+            if self._after_power_cut(self.meta, st):
+                self._go_on(self.folder, self.meta, st)
+            else:
+                self._finish("stopped")         # missed the end of the old print
         if st["state"] in BUSY:
             if self.folder is None:
                 if not enabled or not st["file"]:
@@ -112,7 +160,29 @@ class Recorder:
                 await self._still(st)           # one last picture of the finished part
             self._finish(ENDINGS.get(st["state"], "stopped"))
 
+    @staticmethod
+    def _after_power_cut(meta: dict, st: dict) -> bool:
+        """
+        The printer lost power and now goes on with the same print. Its clock starts at zero
+        then, but the layer and the share that's done are where they were. A print that really
+        starts anew has no share done, even if the printer still shows the old layer.
+        """
+        return _cut_off(meta, st["file"], st["layer"]) and st["progress"] > max(0.005, meta.get("progress", 0) - 0.03)
+
+    def _go_on(self, folder: pathlib.Path, meta: dict, st: dict):
+        """More stills into the same folder. The time before the cut is kept beside the printer's new clock."""
+        meta.update(status="recording", ended=None, video=None, video_state="none", video_error="",
+                    seconds_before=meta.get("seconds_before", 0) + meta["seconds"], seconds=st["seconds"])
+        self.folder, self.meta = folder, meta
+        self.seen_at, self.last_still, self.problem = time.monotonic(), 0.0, ""
+        _save(folder, meta)
+
     def _begin(self, st: dict):
+        # A printer that came back from a power cut is idle until someone says "resume", and
+        # that closed its time lapse. Going on with the print opens it again.
+        last = max((f for f in self.root.iterdir() if f.is_dir()), default=None) if self.root.is_dir() else None
+        if last and (meta := _read(last)) and self._after_power_cut(meta, st):
+            return self._go_on(last, meta, st)
         started = datetime.datetime.now()
         base = f"{started:%Y-%m-%d_%H%M}_{config.slug(pathlib.PurePosixPath(st['file']).stem)}"
         folder, n = self.root / base, 2
@@ -138,7 +208,7 @@ class Recorder:
         else:                                               # still heating, or it never counts layers
             due = (now - self.seen_at >= config.NO_LAYER_WAIT or st["seconds"] >= config.NO_LAYER_WAIT) \
                 and waited >= config.NO_LAYER_INTERVAL
-        self.meta["seconds"] = st["seconds"]
+        self.meta.update(seconds=st["seconds"], progress=st["progress"])
         if due:
             await self._still(st)
 
@@ -188,7 +258,7 @@ class Recorder:
         if not self.folder:
             return None
         return {"id": self.folder.name, "frames": self.meta["frames"], "missed": self.meta["missed"],
-                "problem": self.problem}
+                "problem": self.problem, "seconds_before": self.meta.get("seconds_before", 0)}
 
 
 class VideoQueue:
@@ -208,7 +278,7 @@ class VideoQueue:
             folder = await self.queue.get()
             self.waiting.discard(folder)
             meta = _read(folder)
-            if not meta:
+            if not meta or meta["status"] == "recording":     # it went on meanwhile, so its video comes at the end
                 continue
             meta.update(video_state="making", video_error="")
             _save(folder, meta)
@@ -217,7 +287,8 @@ class VideoQueue:
                 meta["video_state"] = "ready"
             except Exception as e:      # noqa: BLE001 - one bad video must not stop the next one
                 meta.update(video_state="error", video_error=str(e)[-400:])
-            _save(folder, meta)
+            if (_read(folder) or meta)["status"] != "recording":
+                _save(folder, meta)
 
     @staticmethod
     async def _make(folder: pathlib.Path, meta: dict) -> str:
@@ -273,6 +344,6 @@ def listing(limit: int = 100) -> list[dict]:
         for folder in root.iterdir() if root.is_dir() else []:
             meta = _read(folder)
             if meta:
-                out.append({**meta, "id": folder.name, "printer": root.name})
+                out.append({**meta, "seconds": meta["seconds"] + meta.get("seconds_before", 0), "id": folder.name, "printer": root.name})
     out.sort(key=lambda m: m["id"], reverse=True)
     return out[:limit]

@@ -303,6 +303,9 @@ def test_files_for_the_3d_view(send_rig):
     assert "script-src 'self';" in csp and "{version}" not in page.text and not re.search(r"<script(?! src=)|\son\w+=", page.text)
     for src in re.findall(r'(?:src|href)="(/static/[^"]+)"', page.text):
         assert send_rig.app.get(src).is_success, src
+    icons = send_rig.app.get("/static/manifest.webmanifest").json()["icons"]
+    assert all(send_rig.app.get(i["src"]).content.startswith(b"\x89PNG") for i in icons)
+    assert all(send_rig.app.get("/static/" + u).is_success for u in re.findall(r"url\(([^)]+)\)", send_rig.app.get("/static/style.css").text))
 
 
 LINES = """;TYPE:Custom

@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="2 3 60 58">
+  <!-- MonsterMate's own little monster: the same one as icon.svg, without its tile, for a browser tab, with a ring around its middle -->
+  <path d="M20.5 15.5 15 5.5M43.5 15.5 49 5.5" stroke="#ffc940" stroke-width="3.6" stroke-linecap="round"/>
+  <circle cx="14.6" cy="5.9" r="3.3" fill="#ffc940"/><circle cx="49.4" cy="5.9" r="3.3" fill="#ffc940"/>
+  <path d="M5.3 45.2C3.5 40.6 14 34 30 30.6S59.600 29 60.500 33.600" fill="none" stroke="#ffc940" stroke-width="5.400" stroke-linecap="round"/>
+  <circle cx="32" cy="34" r="21.500" fill="#ff6a3d"/>
+  
+  <path d="M5.300 45.200C7 49.900 19 50 34 46.300S61.700 37.700 60.500 33.600" fill="none" stroke="#ffc940" stroke-width="5.400" stroke-linecap="round"/>
+  <circle cx="25" cy="27" r="8.200" fill="#fff6e6"/><circle cx="41.500" cy="28.500" r="5.600" fill="#fff6e6"/>
+  <circle cx="26.800" cy="28" r="3.900" fill="#06222a"/><circle cx="42.600" cy="29.300" r="2.700" fill="#06222a"/>
+</svg>

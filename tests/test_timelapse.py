@@ -122,6 +122,64 @@ def test_printer_drops_off_wifi_mid_print(rig):
     assert len(rig.lapses()) == 1
 
 
+def goes_on(rig, layer, seconds, total=20):
+    rig.set(virtual_sdcard={"progress": layer / total})
+    rig.printing(layer, seconds=seconds, total=total)
+
+
+def test_power_cut_and_resume_stays_one_print(rig):
+    """The printer's plug resets mid-print, and the print is resumed. Its clock starts at zero, the layers go on."""
+    for n in range(1, 11):
+        goes_on(rig, n, n * 60)
+        wait_for(lambda: rig.printer()["recording"] and rig.printer()["recording"]["frames"] == n, what=f"layer {n}")
+    rig.prn.post("/fake/power/0")
+    wait_for(lambda: not rig.printer()["online"], what="offline")
+    rig.prn.post("/fake/power/1")
+    goes_on(rig, 11, 0)                                # the printer comes straight back into the print
+    wait_for(lambda: rig.printer()["recording"]["frames"] == 11, what="layer 11")
+    assert rig.printer()["recording"]["seconds_before"] == 600 and len(rig.lapses()) == 1
+    rig.ends("standby")                                # and again, but now it waits for someone to say resume
+    wait_for(lambda: not rig.printer()["recording"], what="the pause")
+    assert finished(rig)[0]["status"] == "stopped"
+    goes_on(rig, 11, 5)
+    wait_for(lambda: rig.printer()["recording"], what="going on")
+    goes_on(rig, 12, 65)
+    wait_for(lambda: rig.printer()["recording"]["frames"] == 13, what="layer 12")
+    rig.ends("complete")
+    wait_for(lambda: rig.lapses()[0]["status"] == "complete", what="the end")
+    lapse = finished(rig)[0]
+    assert lapse["frames"] == 14 and lapse["seconds"] >= 600 + 65 and len(list((rig.data / "timelapses" / "kobra-s1" / lapse["id"]).glob("*.mp4"))) == 1
+    # the same file once more is a new print, even if the printer still shows the old layer at first
+    rig.set(virtual_sdcard={"progress": 0.0})
+    rig.printing(12, seconds=0)
+    wait_for(lambda: len(rig.lapses()) == 2, what="a second time lapse")
+
+
+def test_a_print_split_by_an_older_version_is_put_together(rig):
+    """0.6.0 made two time lapses of a print that went on after a power cut. The rest of it joins the first one."""
+    rig.layers(5, 9)
+    rig.ends("standby")
+    first = finished(rig)[0]
+    rig.stop("app")
+    one = rig.data / "timelapses" / "kobra-s1" / first["id"]
+    two = one.with_name("2099-01-01_0000_box")
+    (two / "frames").mkdir(parents=True)
+    still = next((one / "frames").iterdir()).read_bytes()
+    for n in (9, 10):
+        (two / "frames" / f"f{n - 8:06d}_L{n:04d}.jpg").write_bytes(still)
+    meta = json.loads((one / "meta.json").read_text())
+    later = {**meta, "started": meta["ended"], "ended": None, "status": "recording", "layer": 10, "seconds": 0, "frames": 2, "missed": 1, "video": None, "video_state": "none"}
+    (two / "meta.json").write_text(json.dumps(later))
+    goes_on(rig, 10, 30)
+    rig.start_app()
+    wait_for(lambda: rig.printer()["recording"] and rig.printer()["recording"]["frames"] == 8, what="the print")     # 5 + 2, and one when the app starts
+    lapse, = rig.lapses()
+    assert lapse["id"] == first["id"] and lapse["missed"] == 1 and not two.exists()
+    goes_on(rig, 11, 90)
+    wait_for(lambda: rig.printer()["recording"]["frames"] == 9, what="layer 11")
+    assert frames(rig, lapse)[-5:] == ["f000005_L0009.jpg", "f000006_L0009.jpg", "f000007_L0010.jpg", "f000008_L0010.jpg", "f000009_L0011.jpg"]
+
+
 def test_paused_takes_no_stills_and_slow_layer_does(rig):
     rig.layers(1, 2)
     rig.set(print_stats={"state": "paused"})

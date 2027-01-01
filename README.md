@@ -63,7 +63,7 @@ data/timelapses/kobra-s1/2026-12-29_1832_test-box/
 ```
 
 - The video is made after the print, one at a time and at the lowest priority.
-- If the Pi restarts during a print, the time lapse goes on in the same folder.
+- If the Pi restarts during a print, or the printer loses power and you resume the print, the time lapse goes on in the same folder.
 - If a still fails, that layer is skipped and counted as missed.
 - A layer that takes longer than 10 minutes gets extra stills. Printers that don't report layers get one still a minute.
 - It stops taking stills when less than 5 GB of disk is free.
@@ -178,9 +178,11 @@ Python (FastAPI) and one plain web page, no build step.
 | `app/static/app.js` | the page |
 | `app/static/models.js` | STL files, and handing a plate to Pi Slicer |
 | `app/static/shape-worker.js` | compares a printed part with an STL, in the browser |
+| `app/static/look.js` | dark or light: what the device says, or your choice in Settings |
+| `app/static/icon.svg`, `favicon.svg` | the icon, and the same one without its tile for a browser tab; the PNGs are made from them |
 | `app/static/docs.js` | guides, notes and 3MF files on the page |
 | `app/static/viewer.js`, `gcode-worker.js` | the 3D view, and its reading of the G-code |
-| `app/static/vendor/` | [marked](https://github.com/markedjs/marked) (MIT) and [DOMPurify](https://github.com/cure53/DOMPurify) (Apache-2.0), unchanged, so nothing is loaded from the internet |
+| `app/static/vendor/` | [marked](https://github.com/markedjs/marked) (MIT) and [DOMPurify](https://github.com/cure53/DOMPurify) (Apache-2.0), and the typeface [Michroma](https://github.com/googlefonts/Michroma-font) (OFL-1.1), unchanged, so nothing is loaded from the internet |
 
 ### Tests
 

@@ -27,6 +27,11 @@ const STATES = { printing: ["Printing", "go"], paused: ["Paused", "warn"], compl
   standby: ["Ready", ""], error: ["Error", "bad"], offline: ["Off or not answering", "bad"], starting: ["Checking", ""] };
 const tag = ([text, cls]) => `<span class="tag ${cls}">${esc(text)}</span>`;
 
+// How far something is, as an orbit: the little planet goes once around, starting at the top.
+const orbit = (share, text, small) => { const a = 2 * Math.PI * Math.min(1, Math.max(0, share)), full = 2 * Math.PI * 44;
+  return `<div class="orbit"><svg viewBox="0 0 104 104" aria-hidden="true"><circle cx="52" cy="52" r="44"/><circle class="way" cx="52" cy="52" r="44" stroke-dasharray="${(full * Math.min(1, share)).toFixed(1)} ${full.toFixed(1)}" transform="rotate(-90 52 52)"/>
+    <circle class="ball" cx="${(52 + 44 * Math.sin(a)).toFixed(1)}" cy="${(52 - 44 * Math.cos(a)).toFixed(1)}" r="7"/></svg><div><b>${esc(text)}</b>${small ? `<span>${esc(small)}</span>` : ""}</div></div>`; };
+
 // --- Printers ------------------------------------------------------------------
 // Cards are built once and then only their text is updated, so the live picture
 // isn't torn down and reconnected every few seconds.
@@ -55,8 +60,8 @@ function printerInfo(p) {
   let h = "";
   if (busy) {
     const pct = Math.round(p.progress * 100);
-    h += `<div class="file">${esc(p.file)}</div><div class="bar"><i style="width:${pct}%"></i></div>
-      <div class="dim">${pct}%${p.layer ? `, layer ${p.layer}${p.layers ? ` of ${p.layers}` : ""}` : ""}, ${time(p.seconds)} so far</div>`;
+    h += `<div class="now">${orbit(p.progress, `${pct}%`)}<div><div class="file">${esc(p.file)}</div>
+      <div class="dim">${p.layer ? `Layer ${p.layer}${p.layers ? ` of ${p.layers}` : ""}<br>` : ""}${time(p.seconds + ((p.recording || {}).seconds_before || 0))} so far</div></div></div>`;
   }
   const r = p.recording;
   if (r) h += `<div class="dim">Time lapse: ${r.frames} still${r.frames === 1 ? "" : "s"}${r.missed ? `, ${r.missed} missed` : ""}</div>`;
@@ -66,7 +71,7 @@ function printerInfo(p) {
 }
 
 // --- The ACE: what's in each slot, its spool, and a warning when it drops out ---
-const dot = (hex) => /^[0-9a-f]{6}$/i.test(hex || "") ? `<span class="dot" style="background:#${hex}"></span> ` : "";
+const dot = (hex) => /^[0-9a-f]{6}$/i.test(hex || "") ? `<span class="dot" style="--c:#${hex}"></span>` : "";
 const clock = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 
 function aceInfo(a) {
@@ -77,9 +82,9 @@ function aceInfo(a) {
   else if (d) h += `<div class="note">The ACE dropped out at ${clock(d.at)} and came back at ${clock(d.back)}.</div>`;
   else if (!a.connected) return `<div class="dim">The ACE isn't connected</div>`;
   h += `<div class="slots">${a.gates.map((g) => {
-    if (g.status === 0) return `<div class="slot dim">${g.slot}<br>Empty</div>`;
+    if (g.status === 0) return `<div class="slot dim"><div class="top">${g.slot}<span class="dot no"></span></div>Empty</div>`;
     const s = g.spool, left = s && s.left_g !== null ? `<br>${s.left_g} g left` : "";
-    return `<div class="slot ${g.loaded ? "on" : ""}">${g.slot} ${dot(g.color)}<br><b>${esc(g.material || "Unknown")}</b>${s ? `<br>${esc([s.vendor, s.name].filter(Boolean).join(" "))}${left}` : `<br><span class="dim">No spool tagged</span>`}</div>`;
+    return `<div class="slot ${g.loaded ? "on" : ""}"><div class="top">${g.slot}${dot(g.color)}</div><b>${esc(g.material || "Unknown")}</b>${s ? `<br>${esc([s.vendor, s.name].filter(Boolean).join(" "))}${left}` : `<br><span class="dim">No spool tagged</span>`}</div>`;
   }).join("")}</div>`;
   const y = a.dryer;
   if (y && y.on) h += `<div class="dim" style="margin-top:8px">Drying at ${y.target}°C (now ${y.temp}°C), ${time(y.minutes_left * 60)} left</div>`;
@@ -287,7 +292,7 @@ function drawProjectList(box, { projects, free_gb }) {
   addButtons($(".add", box), async (top) => (await api("/api/projects", { name: $("#pname").value.trim() || top || "New project" })).id);
   for (const p of projects) {
     const el = document.createElement("div"); el.className = "card";
-    el.innerHTML = `<h2>${esc(p.name)}</h2>${bar(p.files ? p.printed / p.files : 0)}<div class="dim">${left(p)}</div><div class="btns"><button class="b">Open</button></div>`;
+    el.innerHTML = `<div class="now">${orbit(p.files ? p.printed / p.files : 0, `${p.printed}`, `of ${p.files}`)}<div><h2>${esc(p.name)}</h2><div class="dim">${left(p)}</div></div></div><div class="btns"><button class="b">Open</button></div>`;
     $("button", el).onclick = () => { if (mayLeave()) { project = p.id; redraw(); } };
     el.append(noteBox(p.id, null, p.note, redraw));
     box.append(el);
@@ -296,11 +301,10 @@ function drawProjectList(box, { projects, free_gb }) {
 
 function drawProject(box, p) {
   const w = p.work, post = (path, body = {}) => api(`/api/projects/${p.id}/${path}`, body).then(redraw).catch((e) => toast(e.message));
-  box.innerHTML = `<div class="card"><button class="b small back">All projects</button><h2 style="margin-top:12px">${esc(p.name)}</h2>${bar(p.files ? p.printed / p.files : 0)}
-      <div class="dim">${left(p)}</div>${upload.now ? `<div id="up" class="note go"></div>` : ""}
+  box.innerHTML = `<div class="card"><button class="b small back">All projects</button><div class="now">${orbit(p.files ? p.printed / p.files : 0, `${p.printed}`, `of ${p.files}`)}<div><h2>${esc(p.name)}</h2><div class="dim">${left(p)}</div></div></div>${upload.now ? `<div id="up" class="note go"></div>` : ""}
       ${w && !w.finished ? `<div class="note go">Unpacking ${w.done + 1} of ${w.total}: ${esc(w.name)}${bar(w.done / w.total)}<span class="dim">You can close this page.</span></div>` : ""}
       ${w && w.finished && w.error ? `<div class="note bad">${esc(w.error)}</div>` : ""}<div class="add"></div>
-      <div class="parts">${PARTS.map(([k, name]) => `<button data-part="${k}" class="${k === part ? "on" : ""}">${name}${k !== "plates" && p[k === "overview" ? "docs" : k].length ? ` (${p[k === "overview" ? "docs" : k].length})` : ""}</button>`).join("")}</div></div>`;
+      <div class="parts">${PARTS.map(([k, name]) => `<button data-part="${k}" class="${k === part ? "on" : ""}">${name.replace(" files", "<i> files</i>")}${k !== "plates" && p[k === "overview" ? "docs" : k].length ? ` (${p[k === "overview" ? "docs" : k].length})` : ""}</button>`).join("")}</div></div>`;
   if (upload.now) progress(upload.now.text, upload.now.share);
   $(".back", box).onclick = () => { if (mayLeave()) { project = null; redraw(); } };
   box.querySelectorAll("[data-part]").forEach((b) => { b.onclick = () => { if (mayLeave()) { part = b.dataset.part; remembered("mm-part", part); redraw(); } }; });
@@ -428,13 +432,16 @@ function printerForm(p) {
 
 async function drawSettings() {
   const s = await api("/api/settings"), box = $("#settings");
-  box.innerHTML = `<div id="plist" style="display:grid;gap:16px"></div><div class="btns"><button class="b" id="addp">Add a printer</button></div>
+  const look = remembered(LOOK) || "";
+  box.innerHTML = `<div class="card"><h2>Look</h2><label>On this phone or computer<select id="look">${[["", "Follow the device"], ["night", "Dark"], ["day", "Light"]].map(([k, n]) => `<option value="${k}" ${k === look ? "selected" : ""}>${n}</option>`).join("")}</select></label></div>
+    <div id="plist" style="display:grid;gap:16px"></div><div class="btns"><button class="b" id="addp">Add a printer</button></div>
     <div class="card addons"><h2>Add-ons</h2>${field("pislicer_url", "Pi Slicer address", s.pislicer_url, "http://localhost:8090")}
       <label>Pi Slicer password (only if you set one)<input type="password" data-k="pislicer_password" value="${esc(s.pislicer_password)}" autocomplete="off"></label>
       ${field("spoolman_url", "Spoolman address", s.spoolman_url, "http://localhost:7912")}
       ${field("before_start_url", "Tell this address before a print starts (a Home Assistant webhook, optional)", s.before_start_url, "http://192.168.1.10:8123/api/webhook/...")}</div>
     <div class="btns"><button class="b main" id="save">Save</button></div>`;
   $("#plist").append(...s.printers.map(printerForm));
+  $("#look").onchange = (e) => { remembered(LOOK, e.target.value); applyLook(); };      // right away, and only here: no Save needed
   $("#addp").onclick = () => $("#plist").append(printerForm({}));
   $("#save").onclick = async () => {
     const read = (el) => Object.fromEntries([...el.querySelectorAll("[data-k]")].map((i) => [i.dataset.k, i.type === "checkbox" ? i.checked : i.value]));

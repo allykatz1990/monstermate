@@ -46,7 +46,7 @@ from .addons import AddonError
 from .camera import BOUNDARY
 from .watcher import Watchers
 
-VERSION = "0.6.0"
+VERSION = "0.7.0"
 STATIC = pathlib.Path(__file__).parent / "static"
 watchers = Watchers()
 
