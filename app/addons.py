@@ -21,6 +21,10 @@ class AddonError(Exception):
     """A problem worth showing as it is."""
 
 
+class Away(AddonError):
+    """Nothing was listening, so nothing was done. Asking again later is fine."""
+
+
 class NoAnswer(AddonError):
     """The message went out and no answer came: it may or may not have worked."""
 
@@ -50,7 +54,7 @@ class PiSlicer:
         except httpx.ReadTimeout:
             raise NoAnswer("Pi Slicer took too long to answer. Look at the printer before you try again.")
         except httpx.HTTPError:
-            raise AddonError("Pi Slicer isn't answering")
+            raise Away("Pi Slicer isn't answering")
         if r.is_error:
             try:
                 raise AddonError(str(r.json()["detail"]))
@@ -66,6 +70,10 @@ class PiSlicer:
 
     async def raw(self, path: str) -> bytes:
         return (await self._call("GET", path)).content
+
+    async def add_profile(self, name: str, raw: bytes) -> dict:
+        """Put a slicer profile in Pi Slicer's library: one preset (JSON) or a bundle (zip)."""
+        return (await self._call("POST", "/api/profiles/upload", files={"file": (name, raw)})).json()
 
     async def material(self, filament: str) -> str:
         """The material of one of Pi Slicer's filament profiles, like PETG. '' if unknown."""
@@ -90,7 +98,8 @@ class PiSlicer:
     async def take(self, name: str, files: list, counts: list[dict]) -> str:
         """
         Hand over the STL files of one plate. Answers the number its page opens them with.
-        files: [(name, path)], counts: [{as_is, mirrored}] in the same order.
+        files: [(name, path)], counts: [{as_is, mirrored}] in the same order, or for a plate that
+        is laid out already [{at: [{x, y, spin}], settings}] (Pi Slicer 0.5.0, its layout.py).
         """
         await self._call("GET", "/api/features")                 # logs in first: a file can only be sent once
         with contextlib.ExitStack() as opened:
@@ -106,7 +115,7 @@ class PiSlicer:
                     raise AddonError(f"Pi Slicer didn't take the files: {_why(r)}")
                 up = str(r.json()["upload_id"])
             except httpx.HTTPError:
-                raise AddonError("Pi Slicer isn't answering")
+                raise Away("Pi Slicer isn't answering")
             except (ValueError, KeyError, TypeError):
                 raise AddonError("Pi Slicer gave an answer that makes no sense here")
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", up):

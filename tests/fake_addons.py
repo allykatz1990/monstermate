@@ -16,8 +16,8 @@ from fastapi.responses import JSONResponse, RedirectResponse, Response
 
 PRINTER = sys.argv[2]
 app = FastAPI()
-S = {"kobra_s1": True, "ace_ok": True, "slow": 0, "refuse": "", "old": False, "dry_refuse": ""}
-SENT, DRIED, TAKEN = [], [], []
+S = {"kobra_s1": True, "ace_ok": True, "slow": 0, "refuse": "", "old": False, "dry_refuse": "", "fails": "", "slices": 2}
+SENT, DRIED, TAKEN, SLICED = [], [], [], []
 SLOTS = [{"index": 0, "type": "PETG", "color": "FFFFFF", "empty": False, "loaded": False},
          {"index": 1, "type": "ASA", "color": "010101", "empty": False, "loaded": True},
          {"index": 2, "type": "", "color": "808080", "empty": True, "loaded": False},
@@ -76,18 +76,42 @@ def taken():
     return TAKEN
 
 
-@app.get("/api/profiles")
-def profiles():
-    return {"filament": [{"name": "My ASA", "material": "ASA"}]}
-
-
 @app.get("/api/jobs")
 def jobs():
     return JOBS
 
 
+@app.post("/api/slice")
+async def slice_(request: Request):
+    """Like 0.5.0: it takes a while, and "fails" makes the plate with that part go wrong."""
+    body = await request.json()
+    plate = TAKEN[int(body["upload_id"][2:]) - 1]
+    SLICED.append({**body, "plate": plate["plan"], "while": [j["id"] for j in JOBS if j.get("polls", 0) > 0]})
+    names = [n for n, _ in plate["files"]]
+    bad = S["fails"] and any(S["fails"] in n for n in names)
+    text = "".join(f"; printing object {n} id:{i}{k} copy 0\n" for i, (n, p) in enumerate(zip(names, plate["plan"]["parts"])) for k, _ in enumerate(p["at"]))
+    text += f"G1 X1\n; estimated printing time (normal mode) = 2h 30m 0s\n; total filament used [g] = 12.5\n; filament_type = {body['material']}\n; printer_settings_id = {body['machine']}\n"
+    JOBS.append({"id": f"job{len(JOBS) + 1}", "polls": S["slices"], "end": "failed" if bad else "done", "text": text})
+    return {"job": JOBS[-1]["id"]}
+
+
+@app.post("/api/profiles/upload")
+def new_profile(file: UploadFile = File(...)):
+    name = json.loads(file.file.read())["name"]
+    return {"added": [{"kind": "filament", "name": name}], "bases": [], "skipped": [], "exists": [], "tests": []}
+
+
+@app.get("/fake/sliced")
+def sliced():
+    return SLICED
+
+
 @app.get("/api/jobs/{job}")
 def job_(job: str):
+    for j in JOBS:
+        if j["id"] == job and "polls" in j:
+            j["polls"] -= 1
+            return {"id": job, "status": "slicing"} if j["polls"] >= 0 else {"id": job, "status": j["end"], "size": len(j["text"]), **({"error": "A part hangs off the bed"} if j["end"] == "failed" else {})}
     return next((j for j in JOBS if j["id"] == job), None) or JSONResponse({"detail": "No such job"}, 404)
 
 
@@ -98,6 +122,8 @@ def preview(job: str):
 
 @app.get("/api/jobs/{job}/download")
 def download(job: str):
+    if text := next((j["text"] for j in JOBS if j["id"] == job and "text" in j), None):
+        return Response(text, media_type="application/octet-stream")
     return Response(b"G1 X1\n" * 100000, media_type="application/octet-stream")
 
 
@@ -128,6 +154,18 @@ async def dry(request: Request):
         return JSONResponse({"detail": S["dry_refuse"]}, 400)
     DRIED.append(body)
     return {"box": body["box"], "temp": body["temp"], "minutes": body["minutes"]}
+
+
+@app.get("/api/profiles")
+def profiles():
+    kobra, big = "Anycubic Kobra S1 0.4 nozzle", "Voron 2.4 350 0.4 nozzle"
+    row = lambda name, machines, **more: {"name": name, "label": name, "note": "", "tested": {"ok": True}, "machines": machines, **more}       # noqa: E731
+    if S["old"]:                                     # before 0.5.0 a printer came without its bed
+        return {"defaults": {}, "machine": [row(kobra, [])], "process": [], "filament": []}
+    return {"defaults": {"machine": kobra, "process": "0.20mm Standard", "filament": None, "process_by_material": {}},
+            "machine": [row(kobra, [], bed=[250, 250, 250]), row(big, [], bed=[350, 350, 330])],
+            "process": [row("0.20mm Standard", [kobra, big], layer_height="0.2"), row("0.12mm Fine", [kobra], layer_height="0.12")],
+            "filament": [row("My ASA", [kobra], material="ASA"), row("My PETG", [kobra], material="PETG"), row("Generic ASA", [big], material="ASA")]}
 
 
 @app.get("/api/v1/spool")

@@ -9,6 +9,7 @@ A small companion for [FDM Monster](https://github.com/fdm-monster/fdm-monster) 
 - **Your spools in storage:** every spool in Spoolman that isn't in a printer, by its location and material, in its own color and with what's left. With a sensor in Home Assistant, the temperature and humidity of their box too.
 - **Send files from [Pi Slicer](https://github.com/allykatz1990/pislicer) to a free printer:** pick the ACE slot, and level the bed, run flow calibration or dry the filament with it. It never sends to a busy printer, and nothing starts by itself.
 - **Projects:** upload sliced files from your computer, as a zip, a folder or one by one. Folders become stages, each file shows its picture, time and grams, and a file is checked off when its print finishes. You always see how many files, hours and grams are left. The slicer's 3MF files and the parts' STL files are kept with them, and so are your notes and .md guides.
+- **Slice a whole batch:** pick a folder of STL files and a printer. MonsterMate reads the settings from your guide, lays the parts out on as few plates as they fit, and has Pi Slicer slice them one after the other.
 - **3D view:** look at any sliced plate from all sides, and go through it layer by layer, on a phone too.
 - **Several printers:** any mix of Moonraker printers. The ACE parts only show for a printer that has one.
 - **Gentle on the printer:** one small question every few seconds, no websocket, and never the printer's own webcam. A Kobra S1's processor is easily overloaded, and that has been linked to its ACE dropping out mid-print.
@@ -102,6 +103,20 @@ An `.stl` in a zip or folder goes to the project's **STL files**. There you can 
 - **Slice** on a plate lists its parts, each with its STL and how many. **Open in Pi Slicer** then opens Pi Slicer in a new tab with all of them on one plate, where you pick the filament and settings and slice. Several parts or a mirrored one need Pi Slicer 0.4.0 or newer.
 - **Mirrored parts** have the same name in the G-code as the normal ones. So your browser compares the shape that was printed with the STL, from above and from below, and sets how many were mirrored. With two STLs of one name, it takes the one that fits the plate.
 - **Where that can go wrong:** an STL that was renamed doesn't find its plate, so pick it from the list. One that was changed since, or that was scaled or laid on another side in the slicer, doesn't match the print, and the page says so. A difference that's only inside the part can't be seen. Names need *Label objects* or *Exclude objects* to be on in the slicer, as Orca-family slicers have it.
+
+### Slicing a batch
+
+**Slice a batch**, on a folder of STL files, turns all of them into sliced plates. It needs Pi Slicer 0.5.0 or newer, and works for any printer whose profile is in Pi Slicer.
+
+1. **Pick the printer.** The bed's size, shape and no-go areas come from its profile. Parts that are too big for it are left out and say so.
+2. **Pick the profiles,** a filament and a print profile for each material. Only filament profiles made of that material are offered, so ASA can't end up on a PETG profile. **Add a profile** takes the files your slicer exports.
+3. **Check the parts.** MonsterMate reads the `.md` guides of the folder and the project: copies, material, walls, infill, supports, how a part lies, and which ones not to print. Tables and sentences like "No supports. 4 walls, 25% infill" both work. What the guide didn't say has a dashed edge, and you can change everything. The layer height always comes from the print profile.
+4. **Look at the plates.** Parts are packed onto as few as they fit, by their real outline, 5 mm apart. A part may be turned on the bed in quarter turns, and is never laid on another side: export an STL the way it should lie. Untick **Share plate** to give a part a plate of its own, because one failed print can take everything on its plate with it. Parts of different materials never share one, and parts the guide says to print first get the first plate.
+5. **Slice.** The plates go to Pi Slicer one at a time, and the finished files come back into the project, in a folder of your choice. It goes on by itself after a restart, and a plate that fails doesn't stop the others.
+
+Slicing only makes files. Nothing prints until you send a plate.
+
+Printers without Moonraker, like those of Bambu Lab, work for slicing too: download the plates from the project and open them in the printer's own app. MonsterMate can't send to them or show what they're doing.
 
 ### 3MF files
 
@@ -215,6 +230,9 @@ Python (FastAPI) and one plain web page, no build step.
 | `app/config.py` | every setting |
 | `app/main.py` | the web server and its API |
 | `app/static/app.js` | the page |
+| `app/guide.py` | reads print settings from your .md files |
+| `app/batch.py` | a batch: what the page needs to know, and one plate after the other to Pi Slicer |
+| `app/static/batch.js`, `layout.js` | the batch screen, and packing parts onto beds |
 | `app/static/models.js` | STL files, and handing a plate to Pi Slicer |
 | `app/static/shape-worker.js` | compares a printed part with an STL, in the browser |
 | `app/static/look.js` | dark or light: what the device says, or your choice in Settings |
@@ -225,7 +243,7 @@ Python (FastAPI) and one plain web page, no build step.
 
 ### Tests
 
-They run the real app and real ffmpeg against a pretend printer (with its LAN Mode), camera, Pi Slicer and Spoolman (`tests/fake_*.py`), so no printer is needed. One test also wants Node.js and is skipped without it:
+They run the real app and real ffmpeg against a pretend printer (with its LAN Mode), camera, Pi Slicer and Spoolman (`tests/fake_*.py`), so no printer is needed. Two tests also want Node.js and are skipped without it:
 
 ```sh
 pip install -r requirements.txt pytest pillow python-multipart websockets

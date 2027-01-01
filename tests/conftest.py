@@ -44,7 +44,7 @@ class Rig:
             CAMERA_STREAM_URL=f"http://127.0.0.1:{CAM}", CAMERA_SNAPSHOT_URL=f"http://127.0.0.1:{CAM + 1}",
             POLL_PRINTING="0.2", POLL_IDLE="0.2", POLL_OFFLINE="0.3", POLL_ACE="0.2", TIMELAPSE_MAX_GAP="4",
             TIMELAPSE_NO_LAYER_WAIT="2", TIMELAPSE_NO_LAYER_INTERVAL="0.5", TIMELAPSE_MIN_FREE_GB="0.1",
-            TIMELAPSE_HEIGHT="360", BEFORE_START_WAIT="1"), **env})
+            TIMELAPSE_HEIGHT="360", BATCH_TICK_S="0.1", BEFORE_START_WAIT="1"), **env})
         wait_for(lambda: self.app.get("/api/health").json()["ok"], what="the app")
 
     def stop(self, name, hard=False):

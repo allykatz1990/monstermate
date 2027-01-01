@@ -38,7 +38,8 @@ function drawModels(box, p, post) {
     box.append(d);
   }
   for (const folder of new Set(p.models.map((m) => m.folder))) {
-    const card = document.createElement("div"); card.className = "card"; card.innerHTML = folder ? `<h2>${esc(folder)}</h2>` : "";
+    const card = document.createElement("div"); card.className = "card"; card.innerHTML = `<div class="row"><h2>${esc(folder || "STL files")}</h2><button class="b small batch">Slice a batch</button></div><div class="s"></div>`;
+    $(".batch", card).onclick = () => openBatch(p, folder, box).catch((e) => toast(e.message));
     for (const m of p.models.filter((x) => x.folder === folder)) {
       const line = document.createElement("div"); line.className = "line plain";
       line.innerHTML = `<div><div class="file" title="${esc(m.name)}">${esc(m.title)}</div><div class="dim">${big(m.size)}, ${m.on.length ? `on ${m.on.map((f) => esc(plates.get(f))).join("; ")}` : "not on any plate here"}</div></div>

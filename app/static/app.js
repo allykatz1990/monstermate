@@ -411,6 +411,7 @@ function drawProject(box, p) {
   $(".back", box).onclick = () => { if (mayLeave()) { project = null; redraw(); } };
   box.querySelectorAll("[data-part]").forEach((b) => { b.onclick = () => { if (mayLeave()) { part = b.dataset.part; remembered("mm-part", part); redraw(); } }; });
   addButtons($(".add", box), async () => p.id);
+  if (p.batch) box.append(batchCard(p, post));
   if (part === "overview") return drawOverview(box, p, post);
   if (part === "bases") return drawBases(box, p, post);
   if (part === "models") return drawModels(box, p, post);

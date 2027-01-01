@@ -27,6 +27,10 @@ JSON API.
   POST /api/projects/{project}/delete      the project and all its files
   POST /api/projects/{project}/note        {stage, text}: a note on a stage, or on the project without one
   GET  /api/projects/{project}/bases.zip, models.zip   all its 3MF or STL files
+  GET  /api/projects/{project}/batch?folder=   its STL files, and what the guides say about each
+  POST /api/projects/{project}/batch       {stage, machine, plates}: slice plates the page laid out (batch.py)
+  POST /api/projects/{project}/batch/stop, again, hide
+  GET  /api/slicer/profiles                Pi Slicer's profiles. PUT ?name= adds one
   POST /api/projects/{project}/slice       {name, parts: [{id, as_is, mirrored}]}: hand STL files to Pi Slicer
   POST .../files/{file}/printed, .../delete   GET .../files/{file}/picture, .../gcode
   GET  .../bases/{file}/file, POST .../delete   a 3MF file; the same under models/ (STL) and docs/ (.md)
@@ -44,14 +48,15 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import config, dryer, projects, sender, storage, timelapse
+from . import batch, config, dryer, projects, sender, storage, timelapse
 from .addons import AddonError
 from .camera import BOUNDARY
 from .watcher import Watchers
 
-VERSION = "0.9.0"
+VERSION = "0.10.0"
 STATIC = pathlib.Path(__file__).parent / "static"
 watchers = Watchers()
+batches = batch.Batches(lambda: watchers.slicer)
 
 
 @contextlib.asynccontextmanager
@@ -59,7 +64,9 @@ async def _lifespan(_app):
     config.load()                          # makes the data folder on the very first start
     projects.start()
     await watchers.reload()
+    batches.start()
     yield
+    await batches.close()
     await watchers.close()
 
 
@@ -227,7 +234,7 @@ async def project_new(request: Request):
 
 @app.get("/api/projects/{pid}")
 def project(pid: str):
-    return projects.detail(pid)
+    return {**projects.detail(pid), "batch": batches.show(pid)}
 
 
 @app.post("/api/projects/{pid}/plan")
@@ -256,6 +263,7 @@ async def project_order(pid: str, request: Request):
 @app.post("/api/projects/{pid}/delete")
 def project_delete(pid: str):
     projects.remove(pid, None)
+    batches.forget(pid)
     return {"ok": True}
 
 
@@ -320,6 +328,39 @@ def project_models(pid: str):
 def _all_of(pid: str, on: str, word: str) -> StreamingResponse:
     return StreamingResponse(projects.all_zip(pid, on), media_type="application/zip",
                              headers={"Content-Disposition": f'attachment; filename="{config.slug(projects.get(pid)["name"], 80)}-{word}.zip"'})
+
+
+@app.get("/api/projects/{pid}/batch")
+def project_batch(pid: str, folder: str = ""):
+    """What the batch screen shows: the STL files of a folder, and what the guides say about each."""
+    return batch.look(pid, folder)
+
+
+@app.post("/api/projects/{pid}/batch")
+async def project_batch_start(pid: str, request: Request):
+    """Slice what the page laid out. This makes files and prints nothing."""
+    return await batches.begin(pid, await request.json())
+
+
+@app.post("/api/projects/{pid}/batch/{what}")
+def project_batch_change(pid: str, what: str):
+    if what not in ("stop", "again", "hide"):
+        raise HTTPException(404, "No such thing to do with a batch")
+    batches.change(pid, what)
+    return {"ok": True}
+
+
+@app.get("/api/slicer/profiles")
+async def slicer_profiles():
+    return {**await watchers.slicer.get("/api/profiles"), "picks": batches.picks}
+
+
+@app.put("/api/slicer/profiles")
+async def slicer_profile(name: str, request: Request):
+    """Hand a slicer profile on to Pi Slicer's library."""
+    if _size(request) > 60 * 1024 * 1024:
+        raise HTTPException(413, "That's too big for a slicer profile")
+    return await watchers.slicer.add_profile(name[-120:], await request.body())
 
 
 @app.post("/api/projects/{pid}/slice")
