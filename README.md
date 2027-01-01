@@ -4,7 +4,9 @@ A small companion for [FDM Monster](https://github.com/fdm-monster/fdm-monster) 
 
 - **Time lapse of every print:** one still per layer, and a video when the print ends. Cancelled and failed prints get one too, and the stills are always kept.
 - **One camera, many viewers:** an ESP32 camera can only feed one viewer at a time. MonsterMate connects to it once and passes the picture on to everyone, FDM Monster included.
-- **What's in the ACE:** each slot's material and color, the Spoolman spool in it and the grams left (tagged with [SpoolTag](https://github.com/allykatz1990/spooltag) or any app that sets the slot's spool). A warning shows when the ACE drops out, with the time and the layer.
+- **What's in the ACE:** each slot's material and color, the Spoolman spool in it and the grams left (tagged with [SpoolTag](https://github.com/allykatz1990/spooltag) or any app that sets the slot's spool). A warning shows when the ACE drops out, with the time and the layer. Each spool's picture is filled by how much is left on it.
+- **The ACE's dryer:** see what it's doing, and start, change or stop it, with or without a print.
+- **Your spools in storage:** every spool in Spoolman that isn't in a printer, by material, in its own color and with what's left.
 - **Send files from [Pi Slicer](https://github.com/allykatz1990/pislicer) to a free printer:** pick the ACE slot, and level the bed, run flow calibration or dry the filament with it. It never sends to a busy printer, and nothing starts by itself.
 - **Projects:** upload sliced files from your computer, as a zip, a folder or one by one. Folders become stages, each file shows its picture, time and grams, and a file is checked off when its print finishes. You always see how many files, hours and grams are left. The slicer's 3MF files and the parts' STL files are kept with them, and so are your notes and .md guides.
 - **3D view:** look at any sliced plate from all sides, and go through it layer by layer, on a phone too.
@@ -140,6 +142,13 @@ Leveling and drying have been used on a real Kobra S1 through Pi Slicer. Flow ca
 
 Pi Slicer (port 8090) and Spoolman (port 7912) on the same machine are found on the first start. Otherwise, set their addresses on the **Settings** page.
 
+## The dryer and the spools
+
+- **Dry the filament**, **Change** and **Stop drying** are on the printer's card. They use the printer's own LAN Mode, so it has to be switched on in the printer's network settings. The temperature limit is the same as on the send screen.
+- **Change** stops the dryer and starts it again with the new settings. After every press MonsterMate asks the ACE what it's really doing, and says so if that isn't what you asked for.
+- **Spool pictures** are filled in steps of 10%: 318 g of a 1,000 g spool is 30%, 160 g is 20%, 140 g is 10%. What a full spool holds comes from Spoolman.
+- **The shelf** leaves out the spools that are in an ACE slot. Archive a spool in Spoolman to take it off the shelf.
+
 ## Off-grid: make room for the bed heater
 
 A Kobra S1 draws about 1,200 W while the bed heats. On a generator that is also charging batteries, that can be too much at once. MonsterMate can tell Home Assistant that a print is coming, wait 15 seconds, and only then start it:
@@ -168,6 +177,7 @@ Python (FastAPI) and one plain web page, no build step.
 | `app/timelapse.py` | when to take a still, resuming after a restart, making the video |
 | `app/camera.py` | the camera relay and single stills |
 | `app/addons.py` | Pi Slicer and Spoolman |
+| `app/dryer.py` | The ACE's dryer, by itself |
 | `app/projects.py` | projects, stages, uploads, zips, and checking files off |
 | `app/threemf.py` | what a 3MF says about its plates, and which plate it belongs to |
 | `app/gcode.py` | what a sliced file says about itself: time, grams, printer, picture |

@@ -17,7 +17,7 @@ independent, MIT-licensed write-up in github.com/Nino6689/anycubic-lan
 (docs/PROTOCOL.md), tested by its author on a Kobra S1 with an ACE Pro:
   - the handshake (sections 2-3),
   - "multiColorBox" / "getInfo"   -> each ACE unit, its slots and dryer
-  - "multiColorBox" / "setDry"    -> start (status 1) drying
+  - "multiColorBox" / "setDry"    -> start (status 1) or stop (status 0) drying
   - "print" / "start"             -> print a file from an ACE slot (section 7.3)
 
 The ACE Pro (model id 40001) dries at 55 C at most and silently refuses more
@@ -158,7 +158,8 @@ def _exchange(creds: dict, kind: str, action: str, data, timeout: float = 10.0) 
         # The reply is a report of the same kind. It usually echoes our msgid,
         # but the protocol notes don't promise that for every action, so any
         # report of this kind counts (the page re-reads the state afterwards).
-        if payload.get("type") == kind:
+        # Except the news an ACE sends by itself while it dries: it answers nobody.
+        if payload.get("type") == kind and not str(payload.get("action") or "").startswith("autoUpdate"):
             if payload.get("msgid") == msgid or "reply" not in got:
                 got["reply"] = payload
             if payload.get("msgid") in (msgid, None) or payload.get("action") == action:
@@ -255,6 +256,12 @@ class Lan:
             "drying_status": {"status": 1, "target_temp": temp, "duration": minutes, "remain_time": None}}]})
         _check(reply)
         return {"box": int(box), "temp": temp, "minutes": minutes}
+
+    def stop_drying(self, box: int) -> None:
+        # The same message with status 0. The printer wants the other fields too; these are
+        # the values the Home Assistant integration hass-anycubic_cloud sends for a stop.
+        _check(self._request("multiColorBox", "setDry", {"multi_color_box": [{
+            "id": int(box), "drying_status": {"status": 0, "target_temp": 40, "duration": 0, "remain_time": None}}]}))
 
     def start_print(self, url: str, md5: str, size: int, filename: str, slot: dict, paint_color: str,
                     level: bool, flow: bool = False, paint_index: int = 0) -> dict:

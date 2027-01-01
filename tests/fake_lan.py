@@ -21,7 +21,8 @@ from fastapi import FastAPI, Request
 PRINTER, BROKER = sys.argv[1], 18911
 TOKEN, IV = "0123456789abcdef" * 2, "fedcba9876543210"
 app = FastAPI()
-S = {"mode": "lan", "start_code": 200, "silent": False}
+S = {"mode": "lan", "start_code": 200, "silent": False, "dry_code": 200, "stuck": False}
+DRYER = {"status": 0, "target_temp": 0, "duration": 0, "remain_time": 0}
 GOT: list = []              # every command, so a test can see exactly what was sent
 FETCHED: list = []          # (size right?, checksum right?) for each download
 SLOTS = [{"index": 0, "type": "PETG", "color": [0, 53, 148], "edit_status": 1}, {"index": 1, "type": "ASA", "color": [1, 1, 1], "status": 5, "edit_status": 1},
@@ -48,7 +49,16 @@ async def answer(msg: dict) -> dict | None:
     GOT.append(msg)
     out = {"type": msg["type"], "action": msg["action"], "msgid": msg["msgid"], "code": 200, "state": "done"}
     if msg["action"] == "getInfo":
-        out["data"] = {"multi_color_box": [{"id": 0, "model_id": 40002, "temp": 30, "loaded_slot": 1, "drying_status": {"status": 0}, "slots": SLOTS}]}
+        out["data"] = {"multi_color_box": [{"id": 0, "model_id": 40002, "temp": 30, "loaded_slot": 1, "drying_status": DRYER, "slots": SLOTS}]}
+    if msg["action"] == "setDry":
+        if S["dry_code"] != 200:
+            return {**out, "code": S["dry_code"], "state": "failed"}
+        want = msg["data"]["multi_color_box"][0]["drying_status"]
+        if not S["stuck"]:             # stuck: says yes and changes nothing
+            DRYER.update(want, remain_time=want["duration"])
+            unit = {"dryer_status": "drying" if want["status"] else "stop", "dryer_target_temp": want["target_temp"], "dryer_remaining": want["duration"]}
+            async with httpx.AsyncClient(trust_env=False) as c:
+                await c.post(f"{PRINTER}/fake/set", json={"mmu_machine": {"unit_0": unit}})
     if msg["action"] == "start":
         if S["silent"]:
             return None
@@ -95,9 +105,12 @@ async def broker(r: asyncio.StreamReader, w: asyncio.StreamWriter):
             elif kind >> 4 == 3:
                 t = 2 + int.from_bytes(body[:2])
                 w.write(packet(0x40, body[t:t + 2]))
+                topic = b"anycubic/report"
+                if DRYER["status"]:        # a drying ACE sends its own news in between, without being asked
+                    news = {"type": "multiColorBox", "action": "autoUpdateDryStatus", "code": 200, "state": "done", "data": {"multi_color_box": [{"id": 0}]}}
+                    w.write(packet(0x30, len(topic).to_bytes(2) + topic + json.dumps(news).encode()))
                 reply = await answer(json.loads(body[t + 2:]))
                 if reply:
-                    topic = b"anycubic/report"
                     w.write(packet(0x30, len(topic).to_bytes(2) + topic + json.dumps(reply).encode()))
             await w.drain()
     except (asyncio.IncompleteReadError, ConnectionError):

@@ -58,7 +58,7 @@ def choices(printer_id: str) -> dict:
         return {}
 
 
-def _remember(printer_id: str, new: dict) -> None:
+def remember(printer_id: str, new: dict) -> None:
     with _choices_lock:
         try:
             everything = json.loads(CHOICES.read_text())
@@ -128,6 +128,19 @@ def drying(box: dict, presets: dict) -> dict:
     return {"min": MIN_TEMP, "max": limit, "why": why, "now": box.get("temp"), "already": bool(box.get("drying"))}
 
 
+def wanted_drying(dry: dict, limit: dict) -> tuple[int, int]:
+    """Temperature and minutes from the page, or a clear no. limit: from drying()."""
+    try:
+        temp, minutes = int(dry["temp"]), int(dry["minutes"])
+    except (KeyError, TypeError, ValueError):
+        raise AddonError("Give a drying temperature and time")
+    if not limit["min"] <= temp <= limit["max"]:
+        raise AddonError(f"Drying has to be {limit['min']} to {limit['max']}°C" + (f", because {limit['why']}" if limit["why"] else ""))
+    if not MIN_MINUTES <= minutes <= MAX_MINUTES:
+        raise AddonError("Drying has to be between half an hour and 24 hours")
+    return temp, minutes
+
+
 def _minutes(seconds) -> int:
     """The print's length in minutes, rounded up to half hours, like Pi Slicer does."""
     seconds = seconds or 4 * 3600
@@ -165,24 +178,25 @@ class ViaPiSlicer:
         return await self.slicer.post("/api/ace/dry", {"box": box["id"], "temp": temp, "minutes": minutes, "model_id": box.get("model_id")})
 
 
+async def lan_call(fn, *args):
+    """The LAN Mode calls wait for the printer, so they run beside the rest."""
+    try:
+        return await asyncio.to_thread(fn, *args)
+    except lan.NoAnswer:
+        raise NoAnswer("The printer didn't answer. Look at it before you try again.")
+    except (lan.LanError, OSError) as e:
+        raise AddonError(str(e))
+
+
 class ViaLan:
     """A project file: the same commands, from here."""
 
     def __init__(self, w, pid: str, fid: str):
         self.w, self.pid, self.fid, self.f = w, pid, fid, projects.file(pid, fid)
 
-    async def _call(self, fn, *args):
-        """The LAN Mode calls wait for the printer, so they run beside the rest."""
-        try:
-            return await asyncio.to_thread(fn, *args)
-        except lan.NoAnswer:
-            raise NoAnswer("The printer didn't answer. Look at it before you try again.")
-        except (lan.LanError, OSError) as e:
-            raise AddonError(str(e))
-
     async def ace(self) -> dict:
         try:
-            return {"ok": True, **await self._call(self.w.lan.status)}
+            return {"ok": True, **await lan_call(self.w.lan.status)}
         except AddonError as e:
             return {"ok": False, "error": str(e), "boxes": [], "presets": {}}
 
@@ -190,11 +204,11 @@ class ViaLan:
         if slot is None:               # the start message has to name a slot
             raise AddonError("No ACE slot can be picked, so this can't be started from here")
         name = projects.remote_name(self.pid, self.fid)
-        await self._call(self.w.lan.start_print, link(self.w, projects.disk(self.pid, self.f), name), self.f["md5"], self.f["size"],
-                         name, slot, self.f.get("color") or "", level, flow, self.f.get("tool") or 0)
+        await lan_call(self.w.lan.start_print, link(self.w, projects.disk(self.pid, self.f), name), self.f["md5"], self.f["size"],
+                       name, slot, self.f.get("color") or "", level, flow, self.f.get("tool") or 0)
 
     async def dry(self, box: dict, temp: int, minutes: int) -> dict:
-        return await self._call(self.w.lan.start_drying, box["id"], temp, minutes, box.get("model_id"))
+        return await lan_call(self.w.lan.start_drying, box["id"], temp, minutes, box.get("model_id"))
 
 
 # The printer fetches a print from here itself. Each start makes one link with a
@@ -328,7 +342,7 @@ def _wait_s() -> int:
 def _first_checks(w, want: dict) -> bool:
     """What every send starts with. Returns whether the print should start."""
     if w.sending.locked():
-        raise AddonError("A file is already being sent to this printer")
+        raise AddonError("Something is already being sent to this printer. Try again in a moment.")
     if want.get("start") and not want.get("bed_clear"):
         raise AddonError("Check that the bed is clear, then tick the box")
     return bool(want.get("start"))
@@ -394,14 +408,7 @@ async def _kobra(w, via, want: dict) -> dict:
         if not box:
             raise AddonError(f"Can't dry: {ace.get('error') or 'the printer reports no ACE'}")
         limit = drying(box, ace.get("presets") or {})
-        try:
-            temp, minutes = int(dry["temp"]), int(dry["minutes"])
-        except (KeyError, TypeError, ValueError):
-            raise AddonError("Give a drying temperature and time")
-        if not limit["min"] <= temp <= limit["max"]:
-            raise AddonError(f"Drying has to be {limit['min']} to {limit['max']}°C" + (f", because {limit['why']}" if limit["why"] else ""))
-        if not MIN_MINUTES <= minutes <= MAX_MINUTES:
-            raise AddonError("Drying has to be between half an hour and 24 hours")
+        temp, minutes = wanted_drying(dry, limit)
 
     note = await _warn_house(w)
     # From here the printer may start, even if the answer gets lost on the way.
@@ -426,7 +433,7 @@ async def _kobra(w, via, want: dict) -> dict:
             said.append(f"The ACE dries at {r['temp']}°C for {r['minutes'] / 60:g} hours.")
         except (AddonError, KeyError) as e:
             out["dry_error"] = f"The dryer didn't start: {e}"
-    _remember(w.cfg["id"], save)
+    remember(w.cfg["id"], save)
     return {"message": " ".join(said), **out}
 
 

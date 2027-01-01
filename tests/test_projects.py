@@ -375,3 +375,48 @@ def test_a_renamed_plate_is_still_checked_off(boat):
     boat.ends("complete")
     done = lambda: next(i for i in items(boat, boat.pid)["batch one"] if i["id"] == f["id"])["printed"]
     assert wait_for(done, what="the check mark")["how"] == "printer"
+
+
+DRY = "/api/dryer/kobra-s1"
+
+
+def refused(r, words):
+    assert r.status_code == 409 and words in r.json()["detail"], r.text
+
+
+def test_the_dryer_starts_changes_and_stops(boat):
+    o = boat.app.get(DRY).json()
+    assert (o["on"], o["min"], o["max"], o["temp"], o["minutes"]) == (False, 35, 45, 45, 240) and "slot 4 holds PLA" in o["why"]
+
+    def orders():
+        return [m["data"]["multi_color_box"][0]["drying_status"] for m in boat.lan.get("/fake/got").json()["got"] if m["action"] == "setDry"]
+    for bad, words in (({"temp": 46, "minutes": 60}, "35 to 45"), ({"temp": 45, "minutes": 20}, "half an hour"), ({"temp": "hot", "minutes": 60}, "temperature and time"), ({}, "temperature and time")):
+        refused(boat.app.post(DRY, json={"on": True, **bad}), words)
+    assert boat.app.post(DRY, json={"on": False}).json()["message"] == "The dryer is off" and orders() == []      # nothing to stop
+    assert boat.app.post(DRY, json={"on": True, "temp": 42, "minutes": 90}).json()["message"] == "Drying at 42°C for 1.5 hours"
+    d = boat.printer()["ace"]["dryer"]
+    assert d["on"] and d["target"] == 42 and d["minutes_left"] == 90
+    o = boat.app.get(DRY).json()
+    assert o["on"] and o["temp"] == 42 and o["minutes"] == 90
+    boat.app.post(DRY, json={"on": True, "temp": 45, "minutes": 120}).raise_for_status()
+    assert [(x["status"], x["target_temp"], x["duration"]) for x in orders()] == [(1, 42, 90), (0, 40, 0), (1, 45, 120)]
+    assert boat.app.post(DRY, json={"on": False}).json()["message"] == "The dryer is off" and orders()[-1]["status"] == 0
+    wait_for(lambda: not boat.printer()["ace"]["dryer"]["on"], what="the dryer to show as off")
+    o = boat.app.get(DRY).json()
+    assert not o["on"] and o["temp"] == 45 and o["minutes"] == 120                     # the last choice comes back
+
+    boat.lan.post("/fake/set", json={"dry_code": 11505})
+    refused(boat.app.post(DRY, json={"on": True, "temp": 45, "minutes": 60}), "11505")
+    boat.lan.post("/fake/set", json={"dry_code": 200, "stuck": True})
+    refused(boat.app.post(DRY, json={"on": True, "temp": 45, "minutes": 60}), "isn't drying yet")
+
+
+def test_a_dryer_that_keeps_going_is_not_called_off(boat):
+    boat.app.post(DRY, json={"on": True, "temp": 45, "minutes": 60}).raise_for_status()
+    boat.lan.post("/fake/set", json={"stuck": True})
+    refused(boat.app.post(DRY, json={"on": False}), "still drying")
+    assert boat.printer()["ace"]["dryer"]["on"]
+    boat.set(print_stats={"state": "printing"})
+    boat.lan.post("/fake/set", json={"stuck": False})
+    wait_for(lambda: boat.printer()["state"] == "printing")
+    assert boat.app.post(DRY, json={"on": False}).status_code == 200               # fine during a print too

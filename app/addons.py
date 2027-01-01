@@ -165,11 +165,15 @@ class Spoolman:
 
 
 def _spool(s: dict) -> dict:
+    """One spool as the page needs it. filled: how full to draw it, in steps of 10%, None if nobody weighed it."""
     f = s.get("filament") or {}
     left = s.get("remaining_weight")
+    full = s.get("initial_weight") or f.get("weight") or 1000          # what was on it when it was new
+    several = [c.strip().lstrip("#")[:6] for c in str(f.get("multi_color_hexes") or "").split(",") if c.strip()]      # a rainbow spool
     return {"id": s["id"], "name": f.get("name") or "", "vendor": (f.get("vendor") or {}).get("name") or "",
-            "material": f.get("material") or "", "color": (f.get("color_hex") or "").lstrip("#")[:6],
-            "left_g": None if left is None else round(left)}
+            "material": f.get("material") or "", "color": (f.get("color_hex") or (several or [""])[0]).lstrip("#")[:6], "colors": several,
+            "left_g": None if left is None else round(left),
+            "filled": None if left is None else min(100, max(0, int(left / full * 10 + 0.5) * 10))}      # 140 of 1000 g is 10, 160 is 20
 
 
 async def look_around() -> dict:

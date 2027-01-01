@@ -40,7 +40,7 @@ function printerCard(p) {
   const el = document.createElement("div");
   el.className = "card"; el.dataset.id = p.id;
   el.innerHTML = `<div class="row"><h2>${esc(p.name)}</h2><span class="st"></span></div>
-    <div class="cam"></div><div class="info"></div>`;
+    <div class="cam"></div><div class="info"></div><div class="dryer" hidden><div class="row"><h3>Dryer</h3><span class="is"></span></div><div class="dim says"></div><div class="btns do"></div><div class="s"></div><div class="oops"></div></div>`;
   if (p.camera) showCam(p.id, $(".cam", el));
   else $(".cam", el).innerHTML = `<div class="pic nopic">No camera set. Add one in Settings.</div>`;
   return el;
@@ -71,7 +71,23 @@ function printerInfo(p) {
 }
 
 // --- The ACE: what's in each slot, its spool, and a warning when it drops out ---
-const dot = (hex) => /^[0-9a-f]{6}$/i.test(hex || "") ? `<span class="dot" style="--c:#${hex}"></span>` : "";
+const dot = (hex) => isHex(hex) ? `<span class="dot" style="--c:#${hex}"></span>` : "";
+const isHex = (c) => /^[0-9a-f]{6}$/i.test(c || "");
+
+// A spool from the side. filled: how much is on it, 0 to 100; it stands in the picture like
+// water in a glass. null: nobody knows, so only its rim shows the color.
+function reel(colors, filled) {
+  const c = colors.filter(isHex), part = 2 * Math.PI * 13 / Math.max(1, c.length);
+  const wound = c.map((x, i) => `<circle cx="22" cy="22" r="13" stroke="#${x}" stroke-width="12" ${c.length > 1 ? `stroke-dasharray="${part + .4} 99" stroke-dashoffset="${-part * i}"` : ""}/>`).join("");
+  const top = 41 - .38 * (filled || 0), half = Math.sqrt(Math.max(0, 19 * 19 - (top - 22) ** 2));
+  return `<svg class="reel" viewBox="0 0 44 44" aria-hidden="true"><circle class="bare" cx="22" cy="22" r="13" stroke-width="12"/>
+    ${filled && c.length ? `<svg y="${top}" width="44" height="${44 - top}" viewBox="0 ${top} 44 ${44 - top}">${wound}<circle class="turns" cx="22" cy="22" r="11"/><circle class="turns" cx="22" cy="22" r="15"/></svg>` : ""}
+    ${filled && filled < 100 ? `<path class="level" d="M${22 - half} ${top}h${2 * half}"/>` : ""}
+    <circle class="rim" cx="22" cy="22" r="20.300" ${filled === null && c.length ? `style="stroke:#${c[0]}"` : ""}/><circle class="hub" cx="22" cy="22" r="6.500"/></svg>`;
+}
+const spoolReel = (s) => reel(s.colors && s.colors.length ? s.colors : [s.color], s.filled);
+const grams = (s) => s.left_g === null ? "Not weighed" : `${s.left_g} g`;
+const about = (s) => [s.vendor, s.name].filter(Boolean).join(" ");
 const clock = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 
 function aceInfo(a) {
@@ -82,18 +98,77 @@ function aceInfo(a) {
   else if (d) h += `<div class="note">The ACE dropped out at ${clock(d.at)} and came back at ${clock(d.back)}.</div>`;
   else if (!a.connected) return `<div class="dim">The ACE isn't connected</div>`;
   h += `<div class="slots">${a.gates.map((g) => {
-    if (g.status === 0) return `<div class="slot dim"><div class="top">${g.slot}<span class="dot no"></span></div>Empty</div>`;
-    const s = g.spool, left = s && s.left_g !== null ? `<br>${s.left_g} g left` : "";
-    return `<div class="slot ${g.loaded ? "on" : ""}"><div class="top">${g.slot}${dot(g.color)}</div><b>${esc(g.material || "Unknown")}</b>${s ? `<br>${esc([s.vendor, s.name].filter(Boolean).join(" "))}${left}` : `<br><span class="dim">No spool tagged</span>`}</div>`;
+    if (g.status === 0) return `<div class="slot dim"><i>${g.slot}</i><svg class="reel none" viewBox="0 0 44 44" aria-hidden="true"><circle class="rim" cx="22" cy="22" r="20.300"/></svg>Empty</div>`;
+    const s = g.spool;                     // the color comes from the printer, the amount from Spoolman
+    return `<div class="slot ${g.loaded ? "on" : ""}"><i>${g.slot}</i>${s ? spoolReel(s) : reel([g.color], null)}<b>${esc(g.material || "Unknown")}</b>${s ? `<br>${esc(about(s))}${s.left_g !== null ? `<br>${grams(s)}` : ""}` : `<br><span class="dim">No spool tagged</span>`}</div>`;
   }).join("")}</div>`;
-  const y = a.dryer;
-  if (y && y.on) h += `<div class="dim" style="margin-top:8px">Drying at ${y.target}°C (now ${y.temp}°C), ${time(y.minutes_left * 60)} left</div>`;
-  if (y && y.fault) h += `<div class="note bad">The ACE reports a heater fault in its dryer</div>`;
   return h;
 }
 
+// --- The dryer: its own part of the card, because a form in it has to survive the refresh ---
+
+function until(minutes) {
+  const t = new Date(Date.now() + minutes * 60000), clock = t.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  return t.toDateString() === new Date().toDateString() ? clock : `${t.toLocaleDateString([], { weekday: "long" })}, ${clock}`;
+}
+
+function showDryer(p, el) {
+  const box = $(".dryer", el), y = p.online && p.ace && p.ace.connected && p.ace.dryer;
+  box.hidden = !y;
+  if (!y) return;
+  $(".is", box).innerHTML = tag(y.fault ? ["Heater fault", "bad"] : y.on ? ["Drying", "go"] : ["Off", ""]);
+  $(".says", box).innerHTML = y.fault ? "The ACE reports a heater fault in its dryer. Look at the printer's screen."
+    : (y.on ? `<b>${y.target}°C</b> for another <b>${time(y.minutes_left * 60)}</b>, until ${until(y.minutes_left)}<br>` : "") + [y.temp && `${y.temp}°C inside now`, y.humidity && `${y.humidity}% humidity`].filter(Boolean).join(", ");
+  const want = `${y.on}`, form = $(".s", box), does = $(".do", box);
+  if (does.dataset.want === want) return;
+  does.dataset.want = want;
+  does.innerHTML = y.on ? `<button class="b small set">Change</button><button class="b small off">Stop drying</button>` : `<button class="b small set">Dry the filament</button>`;
+  $(".set", does).onclick = () => dryerForm(p.id, form).catch((e) => { form.innerHTML = ""; $(".oops", box).innerHTML = `<div class="note bad">${esc(e.message)}</div>`; });
+  if (y.on) $(".off", does).onclick = (e) => dryerSend(p.id, { on: false }, box, e.target, "Stopping...");
+}
+
+async function dryerForm(printer, form) {
+  $(".oops", form.parentElement).innerHTML = "";
+  form.innerHTML = `<div class="dim" style="margin-top:10px">Asking the ACE...</div>`;
+  const d = await api(`/api/dryer/${printer}`);
+  form.innerHTML = `<div class="two"><label>Temperature (${d.min} to ${d.max}°C)<input type="number" inputmode="numeric" class="t" min="${d.min}" max="${d.max}" value="${d.temp}"></label>
+      <label>Hours (up to 24)<input type="number" inputmode="decimal" class="h" min="0.5" max="24" step="0.5" value="${d.minutes / 60}"></label></div>
+    ${d.why ? `<div class="dim" style="margin-top:8px">The limit is ${d.max}°C because ${esc(d.why)}, and all slots share the heat.</div>` : ""}
+    <div class="btns"><button class="b small main">${d.on ? "Save" : "Start drying"}</button><button class="b small link no">Cancel</button></div>`;
+  $(".no", form).onclick = () => { form.innerHTML = ""; };
+  $(".main", form).onclick = (e) => dryerSend(printer, { on: true, temp: +$(".t", form).value, minutes: Math.round(+$(".h", form).value * 60) }, form.parentElement, e.target, d.on ? "Changing..." : "Starting...");
+}
+
+async function dryerSend(printer, want, box, button, busy) {
+  const all = box.querySelectorAll("button"), said = button.textContent;
+  all.forEach((b) => { b.disabled = true; }); button.textContent = busy; $(".oops", box).innerHTML = "";
+  try { toast((await api(`/api/dryer/${printer}`, want)).message); $(".s", box).innerHTML = ""; }
+  catch (e) { $(".oops", box).innerHTML = `<div class="note bad">${esc(e.message)}</div>`; }          // stays: it may say to look at the printer
+  all.forEach((b) => { b.disabled = false; }); button.textContent = said;
+  if (tab === "printers") drawPrinters().catch(() => {});
+}
+
+// --- The shelf: Spoolman's spools that are in no printer -----------------------------------
+
+function showShelf(shelf, box) {
+  let el = $("#shelf", box);
+  if (!shelf) { if (el) el.remove(); return; }
+  if (!el) { el = document.createElement("aside"); el.id = "shelf"; el.className = "card"; box.append(el); }
+  const now = JSON.stringify(shelf);
+  if (el.dataset.now === now) return;
+  el.dataset.now = now;
+  const kinds = {}, all = shelf.spools, kg = (list) => `${(list.reduce((n, s) => n + (s.left_g || 0), 0) / 1000).toFixed(1)} kg`;
+  const many = (n) => `${n} spool${n === 1 ? "" : "s"}`;
+  for (const s of all) (kinds[s.material || "Other"] = kinds[s.material || "Other"] || []).push(s);
+  el.innerHTML = `<div class="row"><h2>Spools in storage</h2><span class="dim">${all.length ? `${many(all.length)}, ${kg(all)}` : ""}</span></div>
+    ${shelf.error ? `<div class="note">${esc(shelf.error)}.${all.length ? " These are from the last time it did." : ""}</div>` : all.length ? "" : `<div class="dim" style="margin-top:8px">Every spool in Spoolman is in a printer</div>`}
+    <div class="kinds">${Object.keys(kinds).sort().map((k) => `<div class="kind"><h3>${esc(k)}<span>${kinds[k].length > 1 ? kg(kinds[k]) : ""}</span></h3><div class="reels">${
+      kinds[k].sort((a, b) => a.name.localeCompare(b.name) || (b.left_g || 0) - (a.left_g || 0)).map((s) =>
+        `<div class="spool" title="${esc(`Spool ${s.id}${s.filled === null ? "" : `, about ${s.filled}% left`}`)}">${spoolReel(s)}<b>${esc(s.name || "No name")}</b><span class="dim">${esc(s.vendor)}</span><span>${grams(s)}</span></div>`).join("")}</div></div>`).join("")}</div>`;
+}
+
 async function drawPrinters() {
-  const box = $("#printers"), { printers, files } = await api("/api/state");
+  const box = $("#printers"), { printers, files, shelf } = await api("/api/state");
   $('[data-tab="files"]').hidden = !files;           // only with Pi Slicer
   const want = printers.map((p) => `${p.id}|${p.camera}`).join();
   if (box.dataset.want !== want) {
@@ -105,7 +180,9 @@ async function drawPrinters() {
     const el = box.querySelector(`[data-id="${p.id}"]`);
     $(".st", el).innerHTML = tag(STATES[p.state] || [p.state, ""]);
     $(".info", el).innerHTML = printerInfo(p);
+    showDryer(p, el);
   }
+  showShelf(shelf, box);
 }
 
 // --- Files: Pi Slicer's finished files, and the send screen ----------------------------

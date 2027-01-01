@@ -133,7 +133,13 @@ async def dry(request: Request):
 @app.get("/api/v1/spool")
 def spools():
     return [{"id": 7, "remaining_weight": 87.4, "filament": {"name": "Black", "material": "ASA", "color_hex": "010101", "vendor": {"name": "Acme"}}},
-            {"id": 12, "remaining_weight": 640, "filament": {"name": "White", "material": "PETG"}}]
+            {"id": 12, "remaining_weight": 640, "filament": {"name": "White", "material": "PETG"}},
+            # in storage: each with its own idea of how much a full spool holds
+            {"id": 1, "remaining_weight": 140.7, "initial_weight": 1000, "filament": {"name": "Black", "material": "ASA", "color_hex": "000000", "vendor": {"name": "Acme"}}},
+            {"id": 3, "remaining_weight": 160, "filament": {"name": "Blue", "material": "ASA", "weight": 1000, "color_hex": "0000FF", "vendor": {"name": "Acme"}}},
+            {"id": 4, "remaining_weight": 318, "filament": {"name": "Rainbow", "material": "PLA", "multi_color_hexes": "FF0000,00FF00,0000FF"}},
+            {"id": 5, "remaining_weight": 250, "initial_weight": 500, "filament": {"name": "Clear", "material": "TPU", "color_hex": "F5F5DC"}},
+            {"id": 6, "remaining_weight": None, "filament": {"name": "Mystery", "material": "PLA"}}]
 
 
 @app.post("/fake/set")

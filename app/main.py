@@ -6,6 +6,8 @@ JSON API.
   GET  /cam/{printer}/stream               live camera for any number of viewers
   GET  /cam/{printer}/still.jpg            one picture
   GET  /api/state                          every printer, as last seen (never asks the printer)
+  GET  /api/dryer/{printer}                the ACE's dryer: its limits and your last choice
+  POST /api/dryer/{printer}                {on, temp, minutes}: start, change or stop it
   GET  /api/lapses                         finished and running time lapses
   GET  /api/lapses/{printer}/{id}/video    the video   (?download=1 to save it)
   GET  /api/lapses/{printer}/{id}/last.jpg its newest still
@@ -41,12 +43,12 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import config, projects, sender, timelapse
+from . import config, dryer, projects, sender, timelapse
 from .addons import AddonError
 from .camera import BOUNDARY
 from .watcher import Watchers
 
-VERSION = "0.7.1"
+VERSION = "0.8.0"
 STATIC = pathlib.Path(__file__).parent / "static"
 watchers = Watchers()
 
@@ -118,14 +120,33 @@ def _ace(w, spools: dict) -> dict | None:
     return {**w.ace, "drop": w.ace_drop, "gates": [{**g, "spool": spools.get(g["spool_id"])} for g in w.ace["gates"]]}
 
 
+def _shelf(spools: dict) -> dict | None:
+    """Every spool Spoolman knows that isn't in a printer right now. None without Spoolman."""
+    if not watchers.spoolman.url:
+        return None
+    # An empty slot can still carry the number of the spool that was in it.
+    used = {g["spool_id"] for w in watchers.all.values() if w.ace for g in w.ace["gates"] if g["status"] != 0}
+    return {"spools": [s for s in spools.values() if s["id"] not in used], "error": watchers.spoolman.error}
+
+
 @app.get("/api/state")
 async def state():
     spools = await watchers.spoolman.get()          # asks Spoolman once a minute at most
-    return {"version": VERSION, "files": bool(watchers.slicer.url), "printers": [
+    return {"version": VERSION, "files": bool(watchers.slicer.url), "shelf": _shelf(spools), "printers": [
         {"id": w.cfg["id"], "name": w.cfg["name"], "camera": w.has_camera, "timelapse": w.cfg["timelapse"],
          "checked": w.checked, "recording": w.recorder.live(),
          "ace": _ace(w, spools), **w.status}
         for w in watchers.all.values()]}
+
+
+@app.get("/api/dryer/{printer_id}")
+async def dryer_options(printer_id: str):
+    return await dryer.options(_watch(printer_id))
+
+
+@app.post("/api/dryer/{printer_id}")
+async def dryer_change(printer_id: str, request: Request):
+    return await dryer.change(_watch(printer_id), await request.json())
 
 
 # --- files from Pi Slicer ------------------------------------------------------------
