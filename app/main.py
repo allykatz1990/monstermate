@@ -53,7 +53,7 @@ from .addons import AddonError
 from .camera import BOUNDARY
 from .watcher import Watchers
 
-VERSION = "0.11.1"
+VERSION = "0.12.0"
 STATIC = pathlib.Path(__file__).parent / "static"
 watchers = Watchers()
 batches = batch.Batches(lambda: watchers.slicer)
@@ -248,8 +248,8 @@ async def project_file(pid: str, path: str, request: Request):
 
 
 @app.put("/api/projects/{pid}/zip")
-async def project_zip(pid: str, request: Request):
-    await projects.receive_zip(request.stream(), pid, _size(request))
+async def project_zip(pid: str, request: Request, name: str = ""):
+    await projects.receive_zip(request.stream(), pid, _size(request), name)
     return {"ok": True}
 
 

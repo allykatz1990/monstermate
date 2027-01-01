@@ -385,7 +385,7 @@ async function sendFiles(files, pid) {
 
 async function sendZip(f) {
   progress(`Sending ${f.name}`, 0);
-  await put(`/api/projects/${project}/zip`, f, (b) => progress(b < f.size ? `Sending ${f.name}` : "Checking the zip", b / f.size));
+  await put(`/api/projects/${project}/zip?name=${encodeURIComponent(f.name)}`, f, (b) => progress(b < f.size ? `Sending ${f.name}` : "Checking the zip", b / f.size));
 }
 
 function drawProjectList(box, { projects, free_gb }) {

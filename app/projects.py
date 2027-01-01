@@ -63,6 +63,11 @@ def start() -> None:
             _all[f.parent.name] = json.loads(f.read_text())
         except (OSError, ValueError) as e:
             print(f"Project {f.parent.name} can't be read: {e}")
+    for pid in _all:
+        try:
+            _own_batches(pid)
+        except (OSError, ValueError, KeyError) as e:          # nothing is lost: the list just stays as it was
+            print(f"Project {pid}: its STL files couldn't be sorted: {e}")
     _running.clear()
     threading.Thread(target=_learn_parts, daemon=True, name="parts").start()
     try:
@@ -267,9 +272,21 @@ def _models(p: dict) -> tuple[list[dict], dict[str, list]]:
         for part in plates[fid]:
             for mid in part["stls"]:
                 on[mid].append(fid)
-    out = [{"id": mid, "title": gcode._model(m["name"]), "folder": m["stage"], "on": on[mid], **{k: m[k] for k in ("name", "size", "added")}}
+    plan = (p.get("plan") or {}).get("plates") or []
+    def batches(mid: str) -> list[str]:          # its folder, or else every batch with a plate it is on. None of those: [""]
+        m, plain = mine[mid], threemf.plain(gcode._model(mine[mid]["name"]))
+        return [m["stage"]] if m["stage"] else list(dict.fromkeys(p["files"][fid]["stage"] for fid in on[mid])) \
+            or list(dict.fromkeys(x["stage"] for x in plan if any(threemf.plain(y["name"]) == plain for y in x["parts"]))) or [""]
+    out = [{"id": mid, "title": gcode._model(m["name"]), "folder": m["stage"], "batches": batches(mid), "on": on[mid], **{k: m[k] for k in ("name", "size", "added")}}
            for mid, m in mine.items()]
     return sorted(out, key=lambda m: (natural(m["folder"]), natural(m["title"]))), plates
+
+
+def _batches(p: dict, models: list[dict]) -> list[str]:
+    """The batches the STL files are sorted into: in the order of the plates, then the other folders, and last "", what is in none."""
+    have = {b for m in models for b in m["batches"]}
+    plates = list(dict.fromkeys(_stages(p) + [x["stage"] for x in (p.get("plan") or {}).get("plates") or []]))
+    return [b for b in plates if b in have and b] + sorted(have - set(plates) - {""}, key=natural) + ([""] if "" in have else [])
 
 
 def _docs(p: dict) -> list[dict]:
@@ -290,7 +307,7 @@ def detail(pid: str) -> dict:
                             "parts": parts[fid], **{k: f.get(k) for k in (
                                "name", "seconds", "grams", "material", "color", "printed", "last", "thumb", "size")}} for fid, f in files]})
         return {"id": pid, "name": p["name"], "note": p.get("note"), **_totals(p["files"].values()), "stages": stages,
-                "bases": bases, "models": models, "docs": _docs(p), "plan": p.get("plan"), "work": work.get(pid)}
+                "bases": bases, "models": models, "batches": _batches(p, models), "docs": _docs(p), "plan": p.get("plan"), "work": work.get(pid)}
 
 
 # --- your changes ---------------------------------------------------------------------------------
@@ -306,7 +323,7 @@ def create(name: str) -> str:
             pid, n = f"{base}-{n}", n + 1
         (ROOT / pid / "files").mkdir(parents=True)
         (ROOT / pid / "thumbs").mkdir()
-        _all[pid] = {"name": name, "created": _now(), "order": [], "files": {}}
+        _all[pid] = {"name": name, "created": _now(), "order": [], "files": {}, "sorted": True}        # sorted: see _own_batches
         _save(pid)
         return pid
 
@@ -578,8 +595,8 @@ async def receive(stream, pid: str, path: str, size: int) -> bool:
         raise
 
 
-async def receive_zip(stream, pid: str, size: int) -> None:
-    """Save the zip, then unpack it in the background. work[pid] tells how far it is."""
+async def receive_zip(stream, pid: str, size: int, name: str = "") -> None:
+    """Save the zip, then unpack it in the background. work[pid] tells how far it is. name: what the zip is called."""
     get(pid)
     if pid in work and not work[pid].get("finished"):
         raise ProjectError("Another zip is still being unpacked")
@@ -593,7 +610,7 @@ async def receive_zip(stream, pid: str, size: int) -> None:
                 got += len(chunk)
         if got != size:
             raise ProjectError("The upload was cut off. Add it again.")
-        names, shared = await asyncio.to_thread(_look_into, path, pid)
+        names, shared = await asyncio.to_thread(_look_into, path, pid, name)
         if shared:
             _adopt(pid, shared)
     except BaseException:
@@ -608,7 +625,60 @@ async def receive_zip(stream, pid: str, size: int) -> None:
 _tasks: set = set()
 
 
-def _look_into(path: pathlib.Path, pid: str) -> tuple[list[tuple[str, tuple[str, ...]]], dict | None]:
+def _own_batch(paths: list[tuple[str, ...]], called: str, p: dict) -> list[tuple[str, ...]]:
+    """
+    Loose files in a zip that is added to a project with files: they become a batch of their
+    own, named after the zip, instead of mixing with what is there. Unless most of them are
+    there already, loose too: then it's a newer version of those, and takes their place.
+    """
+    loose = [x[-1].lower() for x in paths if len(x) == 1 and shelf(x[-1]) != "docs"]
+    called = re.sub(r"(?i)(\s*\(\d+\))?\.zip$", "", called.strip())                            # "Shore station (1).zip", as a browser names a second download
+    there_ = {f["name"].lower() for on in ("files", "bases", "models") for f in p.get(on, {}).values() if not f["stage"]}
+    if not loose or not any(p.get(on) for on in ("files", "bases", "models")) or 2 * sum(n in there_ for n in loose) >= len(loose):
+        return paths
+    batch = _part(re.sub(r"[/\\]", " ", called)[:80]).strip(". ")
+    return [(batch, *x) if len(x) == 1 and batch else x for x in paths]
+
+
+def _own_batches(pid: str) -> None:
+    """
+    Once, after the update that sorts STL files by batch: the files of a zip that was added
+    before it lie loose among the others. They get their own batch too, if it is clear that
+    they belong together: added in one go, later than the first ones, none of them on a plate
+    here, and with exactly one guide, which gives the batch its name.
+    """
+    p = _all[pid]
+    if p.get("sorted"):
+        return
+    when = lambda f: datetime.datetime.fromisoformat(f["added"]).timestamp()                      # noqa: E731
+    on = {m["id"]: m["on"] for m in _models(p)[0]}
+    goes, docs = [], [(did, d) for did, d in p.get("docs", {}).items() if not d["stage"]]
+    for mid, m in sorted(((i, m) for i, m in p.get("models", {}).items() if not m["stage"]), key=lambda x: when(x[1])):
+        if goes and when(m) - when(goes[-1][-1][1]) < 120:
+            goes[-1].append((mid, m))
+        else:
+            goes.append([(mid, m)])
+    moved = []
+    for go in goes[1:]:
+        with_it = [(did, d) for did, d in docs if when(go[0][1]) - 120 < when(d) < when(go[-1][1]) + 120]
+        name = _part(re.sub(r"(?i)[\s_-]*\b(guide|instructions|notes|read ?me)\b[\s_-]*$", "", doc_title(with_it[0][1]["name"]))).strip(". ") if len(with_it) == 1 else ""
+        if name and not any(on[mid] for mid, _ in go) and name not in {f["stage"] for k in ("files", "models", "docs") for f in p.get(k, {}).values()}:
+            moved += [("models", f, name) for _, f in go] + [("docs", with_it[0][1], name)]
+    old = []
+    for kind, f, name in moved:                  # copy, write it down, and only then drop the old one: a power cut costs nothing
+        was, to = disk(pid, f, kind), disk(pid, {**f, "stage": name}, kind)
+        to.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(was, to)
+        old.append(was)
+    for _, f, name in moved:
+        f["stage"] = name
+    p["sorted"] = True
+    _save(pid)
+    for was in old:
+        was.unlink(missing_ok=True)
+
+
+def _look_into(path: pathlib.Path, pid: str, called: str = "") -> tuple[list[tuple[str, tuple[str, ...]]], dict | None]:
     """Check the whole zip before anything is unpacked: paths, contents and space. Also its list, if it's a shared project."""
     from . import share                          # here, because share.py needs this file first
     try:
@@ -625,7 +695,8 @@ def _look_into(path: pathlib.Path, pid: str) -> tuple[list[tuple[str, tuple[str,
     room_for(sum(i.file_size for i, _ in infos))
     if shared:
         return [(i.filename, share.place(p)) for i, p in infos], shared
-    return [(i.filename, p) for (i, _), p in zip(infos, places([p for _, p in infos], get(pid)))], None
+    p = get(pid)
+    return [(i.filename, x) for (i, _), x in zip(infos, _own_batch(places([x for _, x in infos], p), called, p))], None
 
 
 def _adopt(pid: str, shared: dict) -> None:

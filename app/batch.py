@@ -82,16 +82,22 @@ def _shape(path: str, _changed: float) -> tuple | None:
 
 
 def look(pid: str, folder: str) -> dict:
-    """The STL files of one folder, in the order of the guide, each with what was read for it."""
+    """The STL files of one batch, in the order of the guide, each with what was read for it."""
     d = projects.detail(pid)
-    files = [m for m in d["models"] if m["folder"] == folder]
+    files = [m for m in d["models"] if folder in m["batches"]]
     stem = {m["id"]: gcode._model(m["name"]) for m in files}
     # The guide next to the files knows best, then the ones for the whole project.
     docs = [x for x in d["docs"] if x["folder"] == folder] + [x for x in d["docs"] if not x["folder"] and folder]
     texts = [(x["name"], projects.there(pid, x["id"], "docs").read_text("utf-8", "replace")) for x in docs]
-    read = guide.read(texts, sorted(set(stem.values())), folder, sorted({m["folder"] for m in d["models"]}))
-    plan, unsure = share.needed(pid), False      # a project that came in knows what was on its maker's plates
+    folders = sorted({m["folder"] for m in d["models"]})
+    read = guide.read(texts, sorted(set(stem.values())), folder if folder in folders else "", folders)
+    # What was sliced before says best how many of each make this batch: the plates here, or else the list a shared project came with
+    came = (projects.get(pid).get("plan") or {}).get("plates") or []
+    own = [x for x in share.plates_of(pid) if x["stage"] == folder] if folder else []
+    plan, unsure = share.needed(own or [x for x in came if x["stage"] == folder] or came), False
     for name in set(stem.values()) if plan else ():
+        if own and threemf.plain(name) not in plan:
+            continue                             # not sliced yet, like one that was added later: the guide decides
         g = read.setdefault(name, {"values": {}, "from": {}, "lies": "", "note": "", "doc": "", "order": 10 ** 5, "skip": ""})
         if n := plan.get(threemf.plain(name)):
             unsure = unsure or n[1] is None
@@ -109,9 +115,11 @@ def look(pid: str, folder: str) -> dict:
         out.append({"id": m["id"], "name": stem[m["id"]], "size": size, "rows": rows, "guide": known})
     out.sort(key=lambda r: (r["guide"] or {"order": 10 ** 9})["order"])
     # Worth a look before slicing: things a guide talks about that this can't set, or may have missed.
+    used = {(r["guide"] or {}).get("doc") for r in out} - {"", None}
+    texts = [(t, x) for t, x in texts if t in used] or texts           # a guide about other parts says nothing about these
     also = [word for word, find in (("mirrored parts", r"\bmirror"), ("brims", r"\bbrim"), ("fuzzy skin", r"\bfuzzy skin"), ("ironing", r"\bironing"))
             if any(re.search(find, t, re.I) for _, t in texts) or (unsure and word == "mirrored parts")]
-    return {"also": also, "folder": folder, "docs": [t for t, _ in texts if any((r["guide"] or {}).get("doc") == t for r in out)], "files": out}
+    return {"also": also, "folder": folder, "docs": [t for t, _ in texts if t in used], "sliced": bool(own), "files": out}
 
 
 # --- doing it ---------------------------------------------------------------------------------

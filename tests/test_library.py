@@ -141,7 +141,7 @@ def test_a_project_from_before_still_opens(send_rig):
     pid = new(send_rig)
     add_zip(send_rig, pid, {"a/x.gcode": plate()})
     path = send_rig.data / "projects" / pid / "project.json"
-    assert set(json.loads(path.read_text())) == {"name", "created", "order", "files"}
+    assert set(json.loads(path.read_text())) == {"name", "created", "order", "files", "sorted"}
     p = look(send_rig, pid)
     assert p["bases"] == p["docs"] == [] and p["note"] is None and p["stages"][0]["note"] is None
     assert send_rig.app.get(f"/api/projects/{pid}/bases.zip").status_code == 409

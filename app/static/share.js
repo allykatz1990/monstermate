@@ -40,7 +40,7 @@ async function openShare(p, box) {
 // A project that came in as such a zip: its maker's plates, which were sliced for another printer and so didn't come along.
 function planCard(p) {
   const el = document.createElement("details"), folders = [...new Set(p.plan.plates.map((x) => x.stage))], n = p.plan.plates.length; el.className = "card stage"; el.open = !p.files;
-  el.innerHTML = `<summary><div class="row"><h2>The plates it came with</h2>${tag([`${n} plate${n === 1 ? "" : "s"}`, ""])}</div><div class="dim">Not sliced for your printer yet. Under STL files, press Slice a batch: the copies are filled in from this list.</div></summary>`;
+  el.innerHTML = `<summary><div class="row"><h2>The plates it came with</h2>${tag([`${n} plate${n === 1 ? "" : "s"}`, ""])}</div><div class="dim">Not sliced for your printer yet. Under STL files, press Slice this batch: the copies are filled in from this list.</div></summary>`;
   for (const f of folders) {
     const part = document.createElement("div"); part.innerHTML = f ? `<h3 style="margin:16px 0 0">${esc(f)}</h3>` : "";
     if (p.plan.notes[f]) { const m = markdown(p.plan.notes[f], { breaks: true }); m.classList.add("note", "mine"); part.append(m); }

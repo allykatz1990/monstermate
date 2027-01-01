@@ -1,10 +1,10 @@
-// batch.js: the screen that slices many STL files in one go.
+// batch.js: the screen that slices a whole batch of STL files in one go.
 // The server read the guides (guide.py). Here you see what it found for every file, change
 // what you like, and pick the printer and, for each material, its profiles. Those come from
 // Pi Slicer, so any printer with a profile there works.
 "use strict";
 
-const LEFT_OUT = { dont: "The guide says not to print this one", optional: "Optional in the guide", spare: "On none of the plates this project came with" };
+const LEFT_OUT = { dont: "The guide says not to print this one", optional: "Optional in the guide", spare: "On none of the plates this came with" };
 
 async function openBatch(p, folder, box) {
   const [b, all] = await Promise.all([api(`/api/projects/${p.id}/batch?folder=${encodeURIComponent(folder)}`), api("/api/slicer/profiles")]);
@@ -16,8 +16,8 @@ async function openBatch(p, folder, box) {
   const read = b.files.filter((f) => f.guide), kinds = [...new Set([...all.filament.map((f) => f.material), ...read.map((f) => f.guide.values.material)].filter(Boolean))].sort();
   const mirrors = b.also.includes("mirrored parts"), rest = b.also.filter((x) => x !== "mirrored parts").join(" and ");
   const also = [mirrors && "Some of these parts are needed mirrored, so check the Mirrored boxes.", rest && `The guide also talks about ${rest}. That comes from the print profile.`].filter(Boolean);
-  el.innerHTML = `<div class="card"><div class="row"><h2>Slice a batch</h2><button class="b small link no">Back</button></div>
-      <div class="dim" style="margin-top:8px">${esc(folder || p.name)}, ${b.files.length} STL files. ${b.docs.length ? `Read from <b>${b.docs.map(esc).join(", ")}</b>. Boxes with a dashed edge weren't in there, so look at those first. An empty box leaves it to the profile.` : p.plan ? "The copies are the ones on the plates this project came with." : "No guide here says anything about them. Add an .md file with a table, or fill it in yourself."}</div>${b.docs.length || p.plan ? also.map((t) => `<div class="note">${t}</div>`).join("") : ""}
+  el.innerHTML = `<div class="card"><div class="row"><h2>${folder ? `Slice ${esc(folder)}` : "Slice a batch"}</h2><button class="b small link no">Back</button></div>
+      <div class="dim" style="margin-top:8px">${b.files.length} STL file${b.files.length === 1 ? "" : "s"}. ${b.sliced ? "The copies are the ones on the plates of this batch. " : ""}${b.docs.length ? `Read from <b>${b.docs.map(esc).join(", ")}</b>. Boxes with a dashed edge weren't in there, so look at those first. An empty box leaves it to the profile.` : b.sliced ? "Boxes with a dashed edge are a guess, so look at those first." : p.plan ? "The copies are the ones on the plates this project came with." : "No guide here says anything about them. Add an .md file with a table, or fill it in yourself."}</div>${b.docs.length || b.sliced || p.plan ? also.map((t) => `<div class="note">${t}</div>`).join("") : ""}
       <label>Printer<select class="machine">${all.machine.map((m) => option(m.name, label(m), m.name === (all.machine.some((x) => x.name === all.picks.last) ? all.picks.last : all.defaults.machine))).join("")}</select></label>
       <div class="mats"></div>
       <div class="btns"><button class="b small add">Add a profile</button></div><div class="news"></div></div>
@@ -31,7 +31,7 @@ async function openBatch(p, folder, box) {
   const num = (k, name, v, max) => `<label${gap(v)}>${name}<input type="number" inputmode="numeric" data-k="${k}" min="${k === "infill_pct" ? 0 : 1}" max="${max}" value="${v ?? ""}" placeholder="profile"></label>`;
   const rows = b.files.map((f) => {
     const g = f.guide, v = (g || {}).values || {}, row = document.createElement("div"); row.className = "bl"; row.file = f;
-    row.innerHTML = `<input type="checkbox" aria-label="Slice ${esc(f.name)}" ${g && !g.skip ? "checked" : ""}>
+    row.innerHTML = `<input type="checkbox" aria-label="Slice ${esc(f.name)}" ${!read.length || g && !g.skip ? "checked" : ""}>
       <div class="what"><div class="file"><b>${esc(f.name)}</b> <span class="tag on"></span></div><div class="dim">${esc([g && g.lies && `Lies ${g.lies[0].toLowerCase()}${g.lies.slice(1)}`, f.size && `${f.size.map(Math.round).join(" x ")} mm`].filter(Boolean).join(", "))}</div>
         <div class="says"></div>${g && g.note && g.skip !== "dont" ? `<div class="dim tip">${esc(g.note)}</div>` : ""}</div>
       <div class="sets"><label>Share plate<input type="checkbox" class="share" aria-label="${esc(f.name)} may share a plate" checked></label><label${gap(v.count)}>Copies<input type="number" inputmode="numeric" data-k="count" min="0" max="50" value="${v.count ?? 1}"></label><label${mirrors ? gap(v.count) : ""}>Mirrored<input type="number" inputmode="numeric" data-k="mirrored" min="0" max="50" value="${v.mirrored ?? 0}"></label>
@@ -119,7 +119,8 @@ async function openBatch(p, folder, box) {
     const label = e.target.closest(".gap"); if (label) label.classList.remove("gap");      // you've decided it now
     const m = e.target.closest(".mat");
     if (m) { const k = `${machine().name} ${m.dataset.m}`; picked[k] = { ...picked[k], [e.target.dataset.kind]: e.target.value }; }
-    else if (!["count", "mirrored", "walls", "infill_pct", "supports"].includes(e.target.dataset.k)) { check(); materials(); }                     // first what fits the bed, then how many of each material
+    else if (e.target.dataset.k === "material") for (const r of rows) { const s = $("[data-k=material]", r); if (on(r) && !s.value) s.value = e.target.value; }      // the first one you pick goes for all that have none yet
+    if (!m && !["count", "mirrored", "walls", "infill_pct", "supports"].includes(e.target.dataset.k)) { check(); materials(); }                     // first what fits the bed, then how many of each material
     check();
   };
   $(".add", el).onclick = () => {

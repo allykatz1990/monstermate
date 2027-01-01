@@ -35,7 +35,7 @@ README = """This is a project from MonsterMate (https://github.com/allykatz1990/
 
 To print it on your own printer:
 1. In MonsterMate, open Projects and press "Add a zip". Pick this file as it is.
-2. Under "STL files" press "Slice a batch", pick your printer and your profiles, and check the parts.
+2. Under "STL files" press "Slice this batch", pick your printer and your profiles, and check the parts.
 
 Without MonsterMate: unpack it. The folders hold the STL files, the slicer's 3MF files and the guides.
 There are no sliced files in here, because those only fit the printer they were made for.
@@ -123,7 +123,7 @@ def ready(key: str) -> tuple[str, dict]:
     return _ready[key][1:]
 
 
-def _plates(pid: str) -> list[dict]:
+def plates_of(pid: str) -> list[dict]:
     """Every plate with its parts, and how many of them were mirrored where the plate's 3MF says so."""
     d, p, known = projects.detail(pid), projects.get(pid), {}
     for b in d["bases"]:
@@ -157,7 +157,7 @@ def pack(pid: str, want: dict):
         raise projects.ProjectError(f"The project's name has \"{seen['name']}\" in it, which is on your list of words")
     ok = {x["id"] for x in seen["docs"] if not x["word"]} & want["docs"]
     notes = {x["id"] for x in seen["notes"] if not x["word"]} & want["notes"]
-    plates = [x for x in _plates(pid) if not _locked(json.dumps(x, ensure_ascii=False), words)] if want["plates"] else []
+    plates = [x for x in plates_of(pid) if not _locked(json.dumps(x, ensure_ascii=False), words)] if want["plates"] else []
     out = {"monstermate": 1, "name": d["name"], "note": d["note"]["text"] if d["note"] and "*" in notes else "",
            "notes": {s["name"]: s["note"]["text"] for s in d["stages"] if s["note"] and "/" + s["name"] in notes}, "plates": plates}
     pipe = projects._Pipe()
@@ -236,10 +236,10 @@ def place(parts: tuple[str, ...]) -> tuple[str, ...]:
     return parts if at is None else parts[at + 1:]
 
 
-def needed(pid: str) -> dict[str, tuple[int, int | None, str]]:
-    """For a project that came in: {plain part name: (how many as they are, how many mirrored or None if unknown, the material)}."""
+def needed(plates: list[dict]) -> dict[str, tuple[int, int | None, str]]:
+    """What is on these plates: {plain part name: (how many as they are, how many mirrored or None if unknown, the material)}."""
     out: dict[str, list] = {}
-    for x in (projects.get(pid).get("plan") or {}).get("plates") or []:
+    for x in plates:
         for y in x["parts"]:
             have = out.setdefault(threemf.plain(y["name"]), [0, 0, set()])
             have[2].add(x["material"].upper())

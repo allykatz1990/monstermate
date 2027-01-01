@@ -24,7 +24,7 @@ async function toPiSlicer(p, name, parts) {
 
 function drawModels(box, p, post) {
   const el = document.createElement("div"), all = p.models.reduce((n, m) => n + m.size, 0); el.className = "card";
-  el.innerHTML = `<h2>STL files</h2><div class="dim" style="margin-top:8px">${p.models.length ? "Each one finds its plates by the name of the part. To slice a whole plate again, press Slice on that plate."
+  el.innerHTML = `<h2>STL files</h2><div class="dim" style="margin-top:8px">${p.models.length ? "Sorted by the batch of the plates they are on. Tap a batch to see its files. To slice one plate again, press Slice on that plate."
     : "Add the STL files of this project. Each one finds the plates its part is on, and you can send them to Pi Slicer from here."}</div>
     <div class="btns">${p.models.length ? `<a class="b main" href="/api/projects/${p.id}/models.zip" download>Download all (${big(all)})</a>` : ""}<button class="b">Add STL files</button></div>`;
   addOnly($("button", el), p.id);
@@ -37,10 +37,15 @@ function drawModels(box, p, post) {
     d.innerHTML = `<summary>${missing.length === 1 ? "1 part on your plates has" : `${missing.length} parts on your plates have`} no STL file here. <span class="dim">Tap to see which</span></summary><div class="dim" style="margin-top:8px">${missing.map(esc).join(", ")}</div>`;
     box.append(d);
   }
-  for (const folder of new Set(p.models.map((m) => m.folder))) {
-    const card = document.createElement("div"); card.className = "card"; card.innerHTML = `<div class="row"><h2>${esc(folder || "STL files")}</h2><button class="b small batch">Slice a batch</button></div><div class="s"></div>`;
-    $(".batch", card).onclick = () => openBatch(p, folder, box).catch((e) => toast(e.message));
-    for (const m of p.models.filter((x) => x.folder === folder)) {
+  // One card for each batch. A file without a folder of its own belongs to the batch of the plates it is on.
+  for (const batch of p.batches) {
+    const card = document.createElement("details"), mine = p.models.filter((x) => x.batches.includes(batch)), key = `${p.id}/stl/${batch}`; card.className = "card stage";
+    const first = p.batches.length < 2;            // several batches start folded, so you see them all at once. `closed` holds the ones you turned the other way.
+    card.open = first !== closed.has(key); card.ontoggle = () => { card.open === first ? closed.delete(key) : closed.add(key); };
+    card.innerHTML = `<summary><div class="row"><h2>${esc(batch || (p.batches.length > 1 ? "Not in a batch" : "All files"))}</h2>${tag([`${mine.length} file${mine.length === 1 ? "" : "s"}`, ""])}</div>${batch || p.batches.length < 2 ? "" : `<div class="dim">On no plate here, and added without a folder or a zip of their own</div>`}
+      <div class="btns"><button class="b small main batch">${batch ? "Slice this batch" : "Slice these"}</button></div></summary>`;
+    $(".batch", card).onclick = (e) => { e.preventDefault(); openBatch(p, batch, box).catch((x) => toast(x.message)); };      // not also the card's own opening and closing
+    for (const m of mine) {
       const line = document.createElement("div"); line.className = "line plain";
       line.innerHTML = `<div><div class="file" title="${esc(m.name)}">${esc(m.title)}</div><div class="dim">${big(m.size)}, ${m.on.length ? `on ${m.on.map((f) => esc(plates.get(f))).join("; ")}` : "not on any plate here"}</div></div>
         <div class="btns"><button class="b small go">Slice</button><a class="b small" href="${fileOf(p, m.id)}" download>Download</a><button class="b small link">Delete</button></div>`;

@@ -9,7 +9,7 @@ A small companion for [FDM Monster](https://github.com/fdm-monster/fdm-monster) 
 - **Your spools in storage:** every spool in Spoolman that isn't in a printer, by its location and material, in its own color and with what's left. With a sensor in Home Assistant, the temperature and humidity of their box too.
 - **Send files from [Pi Slicer](https://github.com/allykatz1990/pislicer) to a free printer:** pick the ACE slot, and level the bed, run flow calibration or dry the filament with it. It never sends to a busy printer, and nothing starts by itself.
 - **Projects:** upload sliced files from your computer, as a zip, a folder or one by one. Folders become stages, each file shows its picture, time and grams, and a file is checked off when its print finishes. You always see how many files, hours and grams are left. The slicer's 3MF files and the parts' STL files are kept with them, and so are your notes and .md guides.
-- **Slice a whole batch:** pick a folder of STL files and a printer. MonsterMate reads the settings from your guide, lays the parts out on as few plates as they fit, and has Pi Slicer slice them one after the other.
+- **Slice a whole batch:** STL files are sorted by batch. Press one button on a batch and pick a printer. MonsterMate reads the settings from your guide, lays the parts out on as few plates as they fit, and has Pi Slicer slice them one after the other.
 - **Share a project:** one zip with the STL files, the 3MF files, the list of plates and the guides you tick, and nothing sliced. Someone with another printer adds it to their MonsterMate and slices it as a batch.
 - **3D view:** look at any sliced plate from all sides, and go through it layer by layer, on a phone too.
 - **Several printers:** any mix of Moonraker printers. The ACE parts only show for a printer that has one.
@@ -100,6 +100,8 @@ A project file goes to a Kobra with an ACE the same way Pi Slicer sends one: ove
 
 An `.stl` in a zip or folder goes to the project's **STL files**. There you can download it, or send it to Pi Slicer.
 
+- **Sorted by batch.** An STL in a folder belongs to that folder's batch. One without a folder belongs to the batch of the plates it is on, or to several if it's on plates of several. What is on no plate stands at the end.
+- **A new zip is a batch of its own.** Add `Shore station.zip` to a project that has files already, and its loose files become the batch "Shore station", guide included. There's one exception: when most of them are there already, they are taken for a newer version and replace the old ones.
 - **Each one finds its plates by its name.** The slicer writes the name of every part into the G-code, so `hull_3.stl` belongs to each plate that has a `hull_3` on it. An STL that's on no plate is kept and says so, and the page lists the parts that have no STL yet.
 - **Slice** on a plate lists its parts, each with its STL and how many. **Open in Pi Slicer** then opens Pi Slicer in a new tab with all of them on one plate, where you pick the filament and settings and slice. Several parts or a mirrored one need Pi Slicer 0.4.0 or newer.
 - **Mirrored parts** have the same name in the G-code as the normal ones. So your browser compares the shape that was printed with the STL, from above and from below, and sets how many were mirrored. With two STLs of one name, it takes the one that fits the plate.
@@ -107,11 +109,11 @@ An `.stl` in a zip or folder goes to the project's **STL files**. There you can 
 
 ### Slicing a batch
 
-**Slice a batch**, on a folder of STL files, turns all of them into sliced plates. It needs Pi Slicer 0.5.0 or newer, and works for any printer whose profile is in Pi Slicer.
+**Slice this batch**, on each batch in **STL files**, turns all of it into sliced plates. It needs Pi Slicer 0.5.0 or newer, and works for any printer whose profile is in Pi Slicer.
 
 1. **Pick the printer.** The bed's size, shape and no-go areas come from its profile. Parts that are too big for it are left out and say so.
 2. **Pick the profiles,** a filament and a print profile for each material. Only filament profiles made of that material are offered, so ASA can't end up on a PETG profile. **Add a profile** takes the files your slicer exports.
-3. **Check the parts.** MonsterMate reads the `.md` guides of the folder and the project: copies, mirrored ones, material, walls, infill, supports, how a part lies, and which ones not to print. Tables, lists like "`rail_post` 15, `corner_post` 2 + 2 mirrored" and sentences like "No supports. 4 walls, 25% infill" all work. A line in a table that names a folder counts for the files in that folder. What the guide didn't say has a dashed edge, and you can change everything. The layer height, brims and everything else come from the print profile.
+3. **Check the parts.** MonsterMate reads the `.md` guides of the folder and the project: copies, mirrored ones, material, walls, infill, supports, how a part lies, and which ones not to print. Tables, lists like "`rail_post` 15, `corner_post` 2 + 2 mirrored" and sentences like "No supports. 4 walls, 25% infill" all work. A line in a table that names a folder counts for the files in that folder. If the batch was sliced before, the copies are the ones on those plates. Without a guide, every file is ticked, and the first material you pick goes for all. What the guide didn't say has a dashed edge, and you can change everything. The layer height, brims and everything else come from the print profile.
 4. **Look at the plates.** Parts are packed onto as few as they fit, by their real outline, 5 mm apart. A part may be turned on the bed in quarter turns, and is never laid on another side: export an STL the way it should lie. Untick **Share plate** to give a part a plate of its own, because one failed print can take everything on its plate with it. Parts of different materials never share one, and parts the guide says to print first get the first plate.
 5. **Slice.** The plates go to Pi Slicer one at a time, and the finished files come back into the project, in a folder of your choice. It goes on by itself after a restart, and a plate that fails doesn't stop the others.
 
@@ -142,7 +144,7 @@ A `.3mf` in a zip or folder isn't a plate, so it goes to the project's **3MF fil
 - **Never goes along:** sliced files, time lapses, what is printed, and your printers, addresses and passwords. From the copies of the 3MF files it takes the G-code, printer addresses and keys, the name of who made it, folder names of your computer and attached pictures. Your own 3MF files stay as they are.
 - **Words that never go out:** write down words that must stay with you, like a street or a surprise. A file, guide or note with one of them in its name or text stays here, even when it's ticked. It can't see a word inside a picture or in the shape of a part.
 
-To load one, press **Add a zip** in Projects and pick it as it is. The project shows the plates it came with. Since those were sliced for another printer, they aren't in there: go to **STL files**, press **Slice a batch**, and pick your own printer and profiles. The copies are filled in from the list, and so are the mirrored ones where the maker's 3MF files say so.
+To load one, press **Add a zip** in Projects and pick it as it is. The project shows the plates it came with. Since those were sliced for another printer, they aren't in there: go to **STL files**, press **Slice this batch**, and pick your own printer and profiles. The copies are filled in from the list, and so are the mirrored ones where the maker's 3MF files say so.
 
 ## 3D view
 

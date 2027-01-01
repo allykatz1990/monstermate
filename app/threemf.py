@@ -162,6 +162,15 @@ def _flips(transform: str) -> bool:
 
 
 def pieces(path: pathlib.Path) -> list[dict[str, list[int]]]:
+    """See _pieces. A 3MF is read once: the batch screen asks for the same ones again and again."""
+    try:
+        return _pieces(str(path), path.stat().st_mtime)
+    except OSError:
+        return []
+
+
+@functools.lru_cache(maxsize=200)
+def _pieces(path: str, _changed: float) -> list[dict[str, list[int]]]:
     """
     Like read(), with the mirrored ones apart: [{model: [as it is, mirrored]}] for each plate.
     Empty if the file doesn't say. The G-code gives a mirrored part the same name, so a
