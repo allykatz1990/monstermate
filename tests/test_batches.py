@@ -71,6 +71,8 @@ def test_one_whole_batch(boat):
     s = ask("Shore station")
     assert {f["name"]: f["guide"]["values"]["walls"] for f in s["files"]} == {"rail_test": 4, "pi_box": 6}
     assert s["docs"] == ["Shore station guide.md"] and s["also"] == [] and not s["sliced"]                 # the boat's guide talks about other parts
+    put(boat, boat.pid, "other notes.md", b"Print 3 `rail_test` and 2 `pi_box` mirrored.\n\n| Part | Walls | Copies |\n|---|---|---|\n| rail_test | 9 | 5 |\n")
+    assert ask("Shore station")["files"] == s["files"]                                                    # a guide for the whole project can't change that
     h = {f["name"]: f["guide"] for f in ask("Batch 1 Hull")["files"]}
     assert set(h) == {"hull", "lid"} and h["hull"]["values"]["count"] == 2 and h["hull"]["values"]["walls"] == 5 and h["lid"]["values"]["count"] == 1
     d = ask("Batch 2 Deck")

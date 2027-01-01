@@ -90,7 +90,11 @@ def look(pid: str, folder: str) -> dict:
     docs = [x for x in d["docs"] if x["folder"] == folder] + [x for x in d["docs"] if not x["folder"] and folder]
     texts = [(x["name"], projects.there(pid, x["id"], "docs").read_text("utf-8", "replace")) for x in docs]
     folders = sorted({m["folder"] for m in d["models"]})
-    read = guide.read(texts, sorted(set(stem.values())), folder if folder in folders else "", folders)
+    names, where = sorted(set(stem.values())), folder if folder in folders else ""
+    near = [(x["name"], t) for x, (_, t) in zip(docs, texts) if x["folder"] and x["folder"] == folder]
+    read = guide.read(near, names, where, folders) if near else {}
+    # A guide for the whole project only speaks for the files that the batch's own guide doesn't name: it may be about another boat
+    read.update(guide.read(texts[len(near):], [n for n in names if n not in read], where, folders))
     # What was sliced before says best how many of each make this batch: the plates here, or else the list a shared project came with
     came = (projects.get(pid).get("plan") or {}).get("plates") or []
     own = [x for x in share.plates_of(pid) if x["stage"] == folder] if folder else []
