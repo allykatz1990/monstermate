@@ -138,17 +138,19 @@ def test_power_cut_and_resume_stays_one_print(rig):
     goes_on(rig, 11, 0)                                # the printer comes straight back into the print
     wait_for(lambda: rig.printer()["recording"]["frames"] == 11, what="layer 11")
     assert rig.printer()["recording"]["seconds_before"] == 600 and len(rig.lapses()) == 1
+    goes_on(rig, 11, 660)                              # a Kobra's clock: zero while it heats up, then the whole time again
+    wait_for(lambda: rig.printer()["recording"]["seconds_before"] == 0, what="the clock")
     rig.ends("standby")                                # and again, but now it waits for someone to say resume
     wait_for(lambda: not rig.printer()["recording"], what="the pause")
     assert finished(rig)[0]["status"] == "stopped"
     goes_on(rig, 11, 5)
     wait_for(lambda: rig.printer()["recording"], what="going on")
-    goes_on(rig, 12, 65)
+    goes_on(rig, 12, 50)
     wait_for(lambda: rig.printer()["recording"]["frames"] == 13, what="layer 12")
     rig.ends("complete")
     wait_for(lambda: rig.lapses()[0]["status"] == "complete", what="the end")
     lapse = finished(rig)[0]
-    assert lapse["frames"] == 14 and lapse["seconds"] >= 600 + 65 and len(list((rig.data / "timelapses" / "kobra-s1" / lapse["id"]).glob("*.mp4"))) == 1
+    assert lapse["frames"] == 14 and lapse["seconds"] == 660 + 50 and len(list((rig.data / "timelapses" / "kobra-s1" / lapse["id"]).glob("*.mp4"))) == 1
     # the same file once more is a new print, even if the printer still shows the old layer at first
     rig.set(virtual_sdcard={"progress": 0.0})
     rig.printing(12, seconds=0)

@@ -102,17 +102,20 @@ class Recorder:
     def _rejoin(self):
         """
         Up to 0.6.0 a print that went on after a power cut got a second time lapse. Found at
-        the start, the newest two are put together again, if the second one clearly is the rest
+        the start, two that follow each other are put together again, if the second one clearly is the rest
         of the first: same file, and every still from where the first one stopped, or higher.
         """
-        folders = [(f, m) for f in sorted(self.root.iterdir(), reverse=True)[:2] if (m := _read(f))] if self.root.is_dir() else []
-        if len(folders) < 2:
-            return
-        (new, later), (old, first) = folders
+        folders = [(f, m) for f in sorted(self.root.iterdir(), reverse=True)[:6] if (m := _read(f))] if self.root.is_dir() else []
+        for (new, later), (old, first) in zip(folders, folders[1:]):
+            if self._join(new, later, old, first):
+                return
+
+    @staticmethod
+    def _join(new: pathlib.Path, later: dict, old: pathlib.Path, first: dict) -> bool:
         stills = sorted((new / "frames").glob("f*.jpg"))
         layers = [n for f in stills if (m := re.search(r"_L(\d+)$", f.stem)) and (n := int(m[1]))]      # 0 is from while it heated up
         if not layers or not _cut_off(first, later["file"], min(layers)) or later["started"] < (first["ended"] or ""):
-            return
+            return False
         n = max((int(f.name[1:7]) for f in (old / "frames").glob("f*.jpg")), default=0)
         for i, f in enumerate(stills, 1):                    # a second name for the same picture first: nothing is lost if this stops halfway
             to = old / "frames" / f"f{n + i:06d}{f.name[7:]}"
@@ -121,11 +124,14 @@ class Recorder:
                 os.link(f, to)
             except OSError:                                  # a disk that knows no second names
                 shutil.copy2(f, to)
+        before = first.get("seconds_before", 0) + first["seconds"]
+        ran = (datetime.datetime.fromisoformat(later["ended"] or _now()) - datetime.datetime.fromisoformat(later["started"])).total_seconds()
         first.update({k: later[k] for k in ("status", "ended", "layer", "layers", "seconds")}, frames=first["frames"] + later["frames"],
-                     missed=first["missed"] + later["missed"], seconds_before=first.get("seconds_before", 0) + first["seconds"],
+                     missed=first["missed"] + later["missed"], seconds_before=before if later["seconds"] <= ran + 60 else 0,      # see _count_time
                      video=None, video_error="", video_state="none" if later["status"] == "recording" else "waiting")
         _save(old, first)
         shutil.rmtree(new)                                   # all its stills are in the older folder now
+        return True
 
     def _same_print(self, st: dict) -> bool:
         """Is the running print the one in self.folder, and not a new start of the same file?"""
@@ -172,7 +178,7 @@ class Recorder:
     def _go_on(self, folder: pathlib.Path, meta: dict, st: dict):
         """More stills into the same folder. The time before the cut is kept beside the printer's new clock."""
         meta.update(status="recording", ended=None, video=None, video_state="none", video_error="",
-                    seconds_before=meta.get("seconds_before", 0) + meta["seconds"], seconds=st["seconds"])
+                    seconds_before=meta.get("seconds_before", 0) + meta["seconds"], seconds=st["seconds"], went_on=time.time())
         self.folder, self.meta = folder, meta
         self.seen_at, self.last_still, self.problem = time.monotonic(), 0.0, ""
         _save(folder, meta)
@@ -196,6 +202,15 @@ class Recorder:
         self.seen_at, self.last_still, self.problem = time.monotonic(), 0.0, ""
         _save(folder, self.meta)
 
+    def _count_time(self):
+        """
+        After a power cut a printer's clock starts at zero, but some (the Kobra S1) set it to the
+        whole time again once they've heated up. Then it can't have run that long since the cut,
+        and the time from before must not be added a second time.
+        """
+        if self.meta.get("seconds_before") and self.meta["seconds"] > time.time() - self.meta.get("went_on", 0) + 60:
+            self.meta["seconds_before"] = 0
+
     async def _maybe_still(self, st: dict):
         """Decide whether this moment deserves a still."""
         now = time.monotonic()
@@ -209,6 +224,7 @@ class Recorder:
             due = (now - self.seen_at >= config.NO_LAYER_WAIT or st["seconds"] >= config.NO_LAYER_WAIT) \
                 and waited >= config.NO_LAYER_INTERVAL
         self.meta.update(seconds=st["seconds"], progress=st["progress"])
+        self._count_time()
         if due:
             await self._still(st)
 
