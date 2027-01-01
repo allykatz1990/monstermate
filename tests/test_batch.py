@@ -46,7 +46,7 @@ def box(x, y, z, text=False) -> bytes:
 # --- without the app ------------------------------------------------------------------------
 
 def test_reading_a_guide():
-    names = ["try_me", "foot", "foot_left", "foot_right", "gauge", "old_foot", "proto_1", "lens", "stranger", "clip_x4"]
+    names = ["try_me", "foot", "foot_left", "foot_right", "gauge", "old_foot", "proto_1", "lens", "stranger", "clip_x4", "strap_print_2"]
     g = guide.read([("README.md", GUIDE)], names)
     assert g["try_me"]["values"] == {"material": "ASA", "walls": 4, "infill_pct": 25, "supports": False} and g["try_me"]["first"] and g["try_me"]["lies"] == "flat"
     assert "1.5" not in g["try_me"]["note"]                                                  # the hours are not a remark
@@ -54,7 +54,7 @@ def test_reading_a_guide():
     assert g["foot_left"]["values"]["walls"] == g["foot_right"]["values"]["walls"] == 4
     assert g["gauge"]["skip"] == "optional" and g["old_foot"]["skip"] == g["proto_1"]["skip"] == "dont"
     assert g["lens"]["values"]["material"] == "PETG" and g["lens"]["values"]["count"] == 2 and g["lens"]["values"]["supports"] is True
-    assert "stranger" not in g and g["clip_x4"]["values"] == {"count": 4} and guide.read([], ["stranger"]) == {}
+    assert "stranger" not in g and "clip_x4" not in g and g["strap_print_2"]["values"] == {"count": 2} and guide.read([], ["stranger"]) == {}
     order = sorted((n for n in g if not g[n]["skip"]), key=lambda n: g[n]["order"])
     assert order[:4] == ["try_me", "foot", "foot_left", "foot_right"]
     # a guide without a table, and nonsense that must not become a setting
@@ -62,6 +62,32 @@ def test_reading_a_guide():
     assert g["a"]["values"] == g["b"]["values"] == {"material": "PETG", "walls": 5, "infill_pct": 40, "supports": False}
     g = guide.read([("a.md", "| File | Walls | Infill |\n|---|---|---|\n| a | 900 | 400% |\n| b | <script> | |")], ["a", "b"])
     assert "walls" not in g["a"]["values"] and "infill_pct" not in g["a"]["values"]
+
+
+def test_mirrored_parts_and_folders_in_a_guide():
+    """A boat's guide: one line for each folder, counts in running text, and left and right from one file."""
+    text = """## Printing
+- **PETG, 0.2 mm layers, no supports.**
+- Hulls: 5 walls, 15% infill. Everything else: 3 walls.
+- The pipe comes out in `hull_2`, 4 in ahead of the joint.
+
+| Folder | What | Files |
+|---|---|---|
+| `1-hulls` | Print 3 of each `hull_`. `lid`: 2 | 4 |
+| `2-deck` | `_center`: 1 each. `deck_side`: 1 as is (left) + 1 mirrored (right). `post` 2 + 2 mirrored, `rail` 15 | 5 |
+| `3-seats` | 2 of each | 2 |
+| `4-more` | 1 of each, except the pads, 2 each | 2 |
+"""
+    folders = ["1-hulls", "2-deck", "3-seats", "4-more"]
+    of = lambda folder, *names: {n: x["values"] for n, x in guide.read([("README.md", text)], list(names), folder, folders).items()}
+    same = {"material": "PETG", "layer_height": .2, "supports": False, "infill_pct": 15}                  # two numbers of walls: neither is taken
+    assert of("1-hulls", "hull_1", "hull_2", "lid", "pipe") == {"hull_1": {**same, "count": 3}, "hull_2": {**same, "count": 3}, "lid": {**same, "count": 2}, "pipe": same}
+    assert of("2-deck", "deck_center", "deck_side", "post", "rail") == {"deck_center": {**same, "count": 1}, "deck_side": {**same, "count": 1, "mirrored": 1},
+                                                                       "post": {**same, "count": 2, "mirrored": 2}, "rail": {**same, "count": 15}}
+    assert of("3-seats", "chair", "bench") == {"chair": {**same, "count": 2}, "bench": {**same, "count": 2}} and of("4-more", "pad") == {"pad": same}
+    table = "| File | Per hull | How |\n|---|---|---|\n| side.stl | 10 | 5 as is + 5 mirrored |\n| top.stl | 4 | half mirrored |\n| keel.stl | 2 | |"
+    got = guide.read([("a.md", table)], ["side", "top", "keel"])
+    assert [(got[n]["values"].get("count"), got[n]["values"].get("mirrored")) for n in ("side", "top", "keel")] == [(5, 5), (2, 2), (2, None)]
 
 
 def test_the_outline_of_a_part(tmp_path):
@@ -106,6 +132,16 @@ def test_as_few_beds_as_fit():
     # on its own when it isn't ticked, its copies together; materials apart; test pieces first
     r = lay([slab("a", 50, 50, pack=False, count=2), slab("b", 50, 50), slab("c", 50, 50, group="PETG"), slab("t", 20, 20, first=True)])
     assert [[p["id"] for p in b["parts"]] for b in r["beds"]] == [["t"], ["b"], ["a", "a"], ["c"]]
+    # a mirrored one is the mirror image, and stays with its twin when it isn't ticked
+    steps = {"id": "s", "size": [30, 20, 5], "rows": [[0, 30]] * 10 + [[0, 10]] * 10}
+    [b] = lay([{**steps, "mirrored": 1, "pack": False}])["beds"]
+    left, right = (next(p for p in b["parts"] if p["mirror"] is m) for m in (False, True))
+    shape = lambda p: {(x - p["x"], y - p["y"]) for x, y in cells(p)}
+    turned = lambda s: {(19 - y, x) for x, y in s} if max(x for x, _ in s) > 19 else {(29 - y, x) for x, y in s}
+    ways = [shape(left)]
+    for _ in range(3):
+        ways.append(turned(ways[-1]))
+    assert len(b["parts"]) == 2 and shape(right) not in ways
     # nothing is put inside a ring, and nothing where the printer can't print
     ring = {"id": "ring", "size": [200, 200, 5], "rows": [[0, 200]] * 20 + [[0, 20, 180, 200]] * 160 + [[0, 200]] * 20}
     assert len(lay([ring, slab("in", 100, 100)])["beds"]) == 2
@@ -133,7 +169,7 @@ KOBRA = "Anycubic Kobra S1 0.4 nozzle"
 
 def order(rig, *plates, **more):
     return {"machine": KOBRA, "stage": "Batch 1", "plates": [{"material": m, "filament": f"My {m}", "process": "0.20mm Standard", "parts": [
-        {"id": rig.ids[n], "at": [{"x": 10 + 50 * i, "y": 10, "spin": 90} for i in range(c)], "walls": 6, "infill_pct": None, "supports": False} for n, c in parts.items()]} for m, parts in plates], **more}
+        {"id": rig.ids[n], "at": [{"x": 10 + 50 * i, "y": 10, "spin": 90, "mirror": i == 2} for i in range(c)], "walls": 6, "infill_pct": None, "supports": False} for n, c in parts.items()]} for m, parts in plates], **more}
 
 
 def go(rig, body, pid=None):
@@ -145,7 +181,7 @@ def ended(rig):
 
 
 def test_what_the_page_gets(lamp):
-    assert [f["name"] for f in lamp.b["files"]][:3] == ["try_me", "foot", "lens"] and lamp.b["docs"] == ["README.md"]
+    assert [f["name"] for f in lamp.b["files"]][:3] == ["try_me", "foot", "lens"] and lamp.b["docs"] == ["README.md"] and lamp.b["also"] == []
     by = {f["name"]: f for f in lamp.b["files"]}
     assert by["foot"]["size"] == [100, 50, 20] and len(by["foot"]["rows"]) == 50 and by["old_foot"]["guide"]["skip"] == "dont" and by["odd"]["size"] is None and by["odd"]["guide"] is None
     p = lamp.app.get("/api/slicer/profiles").json()
@@ -156,7 +192,7 @@ def test_what_the_page_gets(lamp):
 
 def test_a_batch_is_sliced_plate_by_plate(lamp):
     lamp.app.put(f"/api/projects/{lamp.pid}/file", params={"path": "Batch 1/old.gcode"}, content=plate("old")).raise_for_status()
-    r = go(lamp, order(lamp, ("ASA", {"try_me": 1}), ("ASA", {"foot": 2, "try_me": 1}), ("PETG", {"lens": 1})))
+    r = go(lamp, order(lamp, ("ASA", {"try_me": 1}), ("ASA", {"foot": 2, "try_me": 1}), ("PETG", {"lens": 3})))
     assert r.is_success, r.text
     assert go(lamp, order(lamp, ("ASA", {"foot": 1}))).status_code == 409                     # one batch at a time
     b = ended(lamp)
@@ -168,6 +204,7 @@ def test_a_batch_is_sliced_plate_by_plate(lamp):
     sent = lamp.add.get("/fake/sliced").json()
     assert [s["filament"] for s in sent] == ["My ASA", "My ASA", "My PETG"] and all(not s["while"] and s["remember"] is False and s["machine"] == KOBRA for s in sent)
     assert sent[1]["plate"]["parts"][0] == {"at": [{"x": 10, "y": 10, "spin": 90}, {"x": 60, "y": 10, "spin": 90}], "settings": {"walls": 6, "supports": False}}
+    assert [a.get("mirror", False) for a in sent[2]["plate"]["parts"][0]["at"]] == [False, False, True]
     assert not lamp.add.get("/fake/sent").json()["sent"]                                      # nothing went to a printer
     picks = lamp.app.get("/api/slicer/profiles").json()["picks"]
     assert picks["last"] == KOBRA and picks[KOBRA]["PETG"] == {"filament": "My PETG", "process": "0.20mm Standard"}

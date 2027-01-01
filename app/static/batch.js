@@ -14,8 +14,10 @@ async function openBatch(p, folder, box) {
   const label = (m) => m.label + (m.bed ? `, bed ${m.bed.join(" x ")} mm` : "");
   const option = (v, text, on) => `<option value="${esc(v)}" ${on ? "selected" : ""}>${esc(text)}</option>`;
   const read = b.files.filter((f) => f.guide), kinds = [...new Set([...all.filament.map((f) => f.material), ...read.map((f) => f.guide.values.material)].filter(Boolean))].sort();
+  const mirrors = b.also.includes("mirrored parts"), rest = b.also.filter((x) => x !== "mirrored parts").join(" and ");
+  const also = [mirrors && "The guide talks about mirrored parts, so check the Mirrored boxes.", rest && `The guide also talks about ${rest}. That comes from the print profile.`].filter(Boolean);
   el.innerHTML = `<div class="card"><div class="row"><h2>Slice a batch</h2><button class="b small link no">Back</button></div>
-      <div class="dim" style="margin-top:8px">${esc(folder || p.name)}, ${b.files.length} STL files. ${b.docs.length ? `Read from <b>${b.docs.map(esc).join(", ")}</b>. Boxes with a dashed edge weren't in there, so look at those first. An empty box leaves it to the profile.` : "No guide here says anything about them. Add an .md file with a table, or fill it in yourself."}</div>
+      <div class="dim" style="margin-top:8px">${esc(folder || p.name)}, ${b.files.length} STL files. ${b.docs.length ? `Read from <b>${b.docs.map(esc).join(", ")}</b>. Boxes with a dashed edge weren't in there, so look at those first. An empty box leaves it to the profile.` : "No guide here says anything about them. Add an .md file with a table, or fill it in yourself."}</div>${b.docs.length ? also.map((t) => `<div class="note">${t}</div>`).join("") : ""}
       <label>Printer<select class="machine">${all.machine.map((m) => option(m.name, label(m), m.name === (all.machine.some((x) => x.name === all.picks.last) ? all.picks.last : all.defaults.machine))).join("")}</select></label>
       <div class="mats"></div>
       <div class="btns"><button class="b small add">Add a profile</button></div><div class="news"></div></div>
@@ -32,14 +34,14 @@ async function openBatch(p, folder, box) {
     row.innerHTML = `<input type="checkbox" aria-label="Slice ${esc(f.name)}" ${g && !g.skip ? "checked" : ""}>
       <div class="what"><div class="file"><b>${esc(f.name)}</b> <span class="tag on"></span></div><div class="dim">${esc([g && g.lies && `Lies ${g.lies[0].toLowerCase()}${g.lies.slice(1)}`, f.size && `${f.size.map(Math.round).join(" x ")} mm`].filter(Boolean).join(", "))}</div>
         <div class="says"></div>${g && g.note && g.skip !== "dont" ? `<div class="dim tip">${esc(g.note)}</div>` : ""}</div>
-      <div class="sets"><label>Share plate<input type="checkbox" class="share" aria-label="${esc(f.name)} may share a plate" checked></label><label${gap(v.count)}>Copies<input type="number" inputmode="numeric" data-k="count" min="1" max="50" value="${v.count ?? 1}"></label>
+      <div class="sets"><label>Share plate<input type="checkbox" class="share" aria-label="${esc(f.name)} may share a plate" checked></label><label${gap(v.count)}>Copies<input type="number" inputmode="numeric" data-k="count" min="0" max="50" value="${v.count ?? 1}"></label><label${mirrors ? gap(v.count) : ""}>Mirrored<input type="number" inputmode="numeric" data-k="mirrored" min="0" max="50" value="${v.mirrored ?? 0}"></label>
         <label${gap(v.material)}>Material<select data-k="material"><option value="">Pick</option>${kinds.map((k) => option(k, k, k === v.material)).join("")}</select></label>
         ${num("walls", "Walls", v.walls, 20)}${num("infill_pct", "Infill %", v.infill_pct, 100)}
         <label${gap(v.supports)}>Supports<select data-k="supports">${[["", "profile"], ["0", "Off"], ["1", "On"]].map(([k, n]) => option(k, n, k === (v.supports === undefined ? "" : v.supports ? "1" : "0"))).join("")}</select></label></div>`;
     return row;
   });
   const fresh = new Set(p.stages.flatMap((s) => s.items).filter((f) => !f.printed).map((f) => f.id)), waiting = new Set(p.models.filter((m) => m.on.some((f) => fresh.has(f))).map((m) => m.id));
-  let now = [];                                                        // the beds as they are drawn, which is what gets sliced
+  let laid = {}, now = [];                                                        // the beds as they are drawn, which is what gets sliced
   const on = (r) => r.firstElementChild.checked, get = (r, k) => $(`[data-k=${k}]`, r).value;
   const machine = () => all.machine.find((m) => m.name === $(".machine", el).value), picked = {};
 
@@ -60,40 +62,45 @@ async function openBatch(p, folder, box) {
       return `<div class="mat" data-m="${esc(k)}"><div class="tag">${esc(k)}, ${rows.filter((r) => on(r) && get(r, "material") === k).length} files</div><div class="two"><label>Filament profile${pick(fil, f, "filament", `No ${esc(k)} profile for this printer`)}</label><label>Print profile${pick(pro, q, "process", "No print profile for this printer")}</label></div>${layers(k, q)}</div>`;
     }).join("");
   }
+  const pieces = (r, k) => Math.min(50, Math.max(0, Math.round(+get(r, k)) || 0));
   // Lay the ticked files out on beds (layout.js) and draw them, as seen from above with the front at the bottom.
   function lay() {
-    const m = machine(), parts = rows.filter((r) => on(r) && r.file.rows).map((r) => ({ id: r.file.id, rows: r.file.rows, size: r.file.size, count: Math.min(50, Math.max(1, +get(r, "count") || 1)),
+    const m = machine(), parts = rows.filter((r) => on(r) && r.file.rows).map((r) => ({ id: r.file.id, rows: r.file.rows, size: r.file.size, count: pieces(r, "count"), mirrored: pieces(r, "mirrored"),
       group: get(r, "material") || "No material yet", first: !!(r.file.guide || {}).first, pack: $(".share", r).checked }));
     if (!m.bed) { $(".plates", el).textContent = "Plates"; $(".beds", el).innerHTML = `<div class="note">This printer's profile doesn't say how big its bed is</div>`; return 0; }
-    const { beds, out } = LAYOUT.pack(parts, { size: m.bed, low: m.bed_low, shape: m.bed_shape, exclude: m.bed_exclude }, 5, 1), name = Object.fromEntries(rows.map((r) => [r.file.id, r.file.name])), many = new Set(beds.map((b) => b.group)).size > 1;
+    // Typing in a box that moves nothing, like the walls, needs no new layout
+    const same = JSON.stringify([m.name, parts.map(({ rows, size, ...rest }) => rest)]);
+    if (same !== laid.same) laid = { same, ...LAYOUT.pack(parts, { size: m.bed, low: m.bed_low, shape: m.bed_shape, exclude: m.bed_exclude }, 5, 1) };
+    const { beds, out } = laid, name = Object.fromEntries(rows.map((r) => [r.file.id, r.file.name])), many = new Set(beds.map((b) => b.group)).size > 1;
     $(".plates", el).textContent = `${beds.length} plate${beds.length === 1 ? "" : "s"}`;
     now = beds;
     $(".beds", el).replaceChildren(...beds.map((b, i) => {
-      const card = document.createElement("div"), c = document.createElement("canvas"), k = 2, look = getComputedStyle(document.documentElement), color = (v) => look.getPropertyValue(v).trim(), seen = [...new Set(b.parts.map((q) => q.id))];
+      const card = document.createElement("div"), c = document.createElement("canvas"), k = 2, look = getComputedStyle(document.documentElement), color = (v) => look.getPropertyValue(v).trim(), key = (q) => q.id + (q.mirror ? " mirrored" : ""), seen = [...new Set(b.parts.map(key))];
       c.width = b.w * k; c.height = b.h * k; const g = c.getContext("2d");
       g.strokeStyle = color("--line"); g.lineWidth = 1; for (let s = 50; s < Math.max(b.w, b.h); s += 50) { g.strokeRect(s * k + .5, -1, 9999, 9999); g.strokeRect(-1, -1, 9999, c.height - s * k + .5); }
       for (const q of b.parts) {
-        g.fillStyle = color(["--accent", "--sun", "--go", "--dim"][seen.indexOf(q.id) % 4]); let mass = 0, mx = 0, my = 0;
+        g.fillStyle = color(["--accent", "--sun", "--go", "--dim"][seen.indexOf(key(q)) % 4]); let mass = 0, mx = 0, my = 0;
         q.runs.forEach((line, y) => { for (let j = 0; j < line.length; j += 2) { const w = line[j + 1] - line[j]; g.fillRect((q.x + line[j]) * k, c.height - (q.y + y + 1) * k, w * k, k + .5); mass += w; mx += w * (line[j] + w / 2); my += w * y; } });
-        const x = (q.x + mx / mass) * k, y = c.height - (q.y + my / mass) * k; g.fillStyle = color("--card"); g.beginPath(); g.arc(x, y, 17, 0, 7); g.fill();
-        g.fillStyle = color("--text"); g.font = "600 20px system-ui"; g.textAlign = "center"; g.textBaseline = "middle"; g.fillText(seen.indexOf(q.id) + 1, x, y + 1);
+        const size = Math.max(8, Math.min(17, Math.sqrt(mass) * .55));       // small parts get a small number
+        const x = (q.x + mx / mass) * k, y = c.height - (q.y + my / mass) * k; g.fillStyle = color("--card"); g.beginPath(); g.arc(x, y, size, 0, 7); g.fill();
+        g.fillStyle = color("--text"); g.font = `600 ${Math.round(size * 1.2)}px system-ui`; g.textAlign = "center"; g.textBaseline = "middle"; g.fillText(seen.indexOf(key(q)) + 1, x, y + 1);
       }
       c.setAttribute("role", "img"); c.setAttribute("aria-label", `Plate ${i + 1} from above`);
       card.className = "bed"; card.append(c);
-      card.insertAdjacentHTML("beforeend", `<b>Plate ${i + 1}${b.first ? ", print first" : ""}</b><div class="dim">${many ? `${esc(b.group)}: ` : ""}${seen.map((id, j) => { const n = b.parts.filter((q) => q.id === id).length; return `${j + 1} ${esc(name[id])}${n > 1 ? ` x${n}` : ""}`; }).join(", ")}</div>`);
+      card.insertAdjacentHTML("beforeend", `<b>Plate ${i + 1}${b.first ? ", print first" : ""}</b><div class="dim">${many ? `${esc(b.group)}: ` : ""}${seen.map((k, j) => { const n = b.parts.filter((q) => key(q) === k).length; return `${j + 1} ${esc(name[k.split(" ")[0]])}${k.includes(" ") ? " mirrored" : ""}${n > 1 ? ` x${n}` : ""}`; }).join(", ")}</div>`);
       return card;
     }));
     for (const r of rows) { const at = beds.flatMap((b, i) => (b.parts.some((q) => q.id === r.file.id) ? [i + 1] : [])); $(".tag.on", r).textContent = !on(r) ? "" : out.includes(r.file.id) ? "No room" : at.length ? `Plate ${at.join(", ")}` : ""; }
     return beds.length;
   }
   function check() {
-    const bed = machine().bed; let n = 0, pieces = 0; const open = new Set();
+    const bed = machine().bed; let n = 0, all_ = 0; const open = new Set();
     for (const r of rows) {
       const s = r.file.size, big = bed && s && !((s[0] <= bed[0] && s[1] <= bed[1]) || (s[1] <= bed[0] && s[0] <= bed[1])) || (bed && s && s[2] > bed[2]), g = r.file.guide;
       const tick = r.firstElementChild; if (big) tick.checked = false; tick.disabled = !!big;
       const says = big ? ["Too big for this printer's bed", "bad"] : on(r) && !get(r, "material") ? ["Pick a material", ""] : !on(r) && !g ? ["Not in the guide", "dim"] : g && g.skip ? [LEFT_OUT[g.skip], on(r) ? "" : "dim"] : null;
       $(".says", r).innerHTML = says ? `<div class="${says[1] === "dim" ? "dim" : `note ${says[1]}`}">${esc(says[0])}</div>` : "";
-      if (on(r)) { n++; pieces += +get(r, "count") || 0; if (!get(r, "material")) open.add("a material for every file"); }
+      if (on(r)) { n++; all_ += pieces(r, "count") + pieces(r, "mirrored"); if (!get(r, "material")) open.add("a material for every file"); }
       const home = $(on(r) ? ".takes" : ".leaves", el); if (r.parentElement !== home) home.append(r);
     }
     for (const h of [".takes", ".leaves"]) $(h, el).append(...rows.filter((r) => r.parentElement === $(h, el)));      // back in the guide's order
@@ -105,14 +112,14 @@ async function openBatch(p, folder, box) {
     $(".twice", el).innerHTML = again ? `<div class="note">${again === 1 ? "1 of these parts is" : `${again} of these parts are`} on a plate in this project that isn't printed yet. Delete the old plates if the new ones replace them.</div>` : "";
     $(".sum", el).textContent = `${n} file${n === 1 ? "" : "s"} to slice`;
     $(".go", el).textContent = `Slice ${plates} plate${plates === 1 ? "" : "s"}`; $(".go", el).disabled = !n || open.size > 0;
-    $(".why", el).textContent = open.size ? `Still to pick: ${[...open].join(", ")}.` : `${pieces} part${pieces === 1 ? "" : "s"} on ${plates} plate${plates === 1 ? "" : "s"}, so ${plates} file${plates === 1 ? "" : "s"} to print. Pi Slicer makes them one at a time, and they land in this project's plates. Nothing prints by itself.`;
+    $(".why", el).textContent = open.size ? `Still to pick: ${[...open].join(", ")}.` : `${all_} part${all_ === 1 ? "" : "s"} on ${plates} plate${plates === 1 ? "" : "s"}, so ${plates} file${plates === 1 ? "" : "s"} to print. Pi Slicer makes them one at a time, and they land in this project's plates. Nothing prints by itself.`;
   }
   el.oninput = (e) => {
     if (e.target.matches(".few")) for (const r of rows) $(".share", r).checked = e.target.checked;
     const label = e.target.closest(".gap"); if (label) label.classList.remove("gap");      // you've decided it now
     const m = e.target.closest(".mat");
     if (m) { const k = `${machine().name} ${m.dataset.m}`; picked[k] = { ...picked[k], [e.target.dataset.kind]: e.target.value }; }
-    else if (!["count", "walls", "infill_pct", "supports"].includes(e.target.dataset.k)) { check(); materials(); }                     // first what fits the bed, then how many of each material
+    else if (!["count", "mirrored", "walls", "infill_pct", "supports"].includes(e.target.dataset.k)) { check(); materials(); }                     // first what fits the bed, then how many of each material
     check();
   };
   $(".add", el).onclick = () => {
@@ -138,7 +145,7 @@ async function openBatch(p, folder, box) {
     const plates = now.map((b) => {
       const m = [...el.querySelectorAll(".mat")].find((x) => x.dataset.m === b.group), ids = [...new Set(b.parts.map((q) => q.id))];
       return { material: b.group, filament: $("[data-kind=filament]", m).value, process: $("[data-kind=process]", m).value, parts: ids.map((id) => ({
-        id, at: b.parts.filter((q) => q.id === id).map((q) => ({ x: q.x, y: q.y, spin: q.spin })), walls: number(get(row[id], "walls")), infill_pct: number(get(row[id], "infill_pct")),
+        id, at: b.parts.filter((q) => q.id === id).map((q) => ({ x: q.x, y: q.y, spin: q.spin, mirror: q.mirror })), walls: number(get(row[id], "walls")), infill_pct: number(get(row[id], "infill_pct")),
         supports: get(row[id], "supports") === "" ? null : get(row[id], "supports") === "1" })) };
     });
     $(".go", el).disabled = true;

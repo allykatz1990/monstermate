@@ -18,6 +18,7 @@ import logging
 import math
 import os
 import pathlib
+import re
 import struct
 
 from . import config, gcode, guide, projects
@@ -88,14 +89,17 @@ def look(pid: str, folder: str) -> dict:
     # The guide next to the files knows best, then the ones for the whole project.
     docs = [x for x in d["docs"] if x["folder"] == folder] + [x for x in d["docs"] if not x["folder"] and folder]
     texts = [(x["name"], projects.there(pid, x["id"], "docs").read_text("utf-8", "replace")) for x in docs]
-    read = guide.read(texts, sorted(set(stem.values())))
+    read = guide.read(texts, sorted(set(stem.values())), folder, sorted({m["folder"] for m in d["models"]}))
     out = []
     for m in files:
         path, known = projects.there(pid, m["id"], "models"), read.get(stem[m["id"]])
         size, rows = _shape(str(path), path.stat().st_mtime) or (None, None)
         out.append({"id": m["id"], "name": stem[m["id"]], "size": size, "rows": rows, "guide": known})
     out.sort(key=lambda r: (r["guide"] or {"order": 10 ** 9})["order"])
-    return {"folder": folder, "docs": [t for t, _ in texts if any((r["guide"] or {}).get("doc") == t for r in out)], "files": out}
+    # Worth a look before slicing: things a guide talks about that this can't set, or may have missed.
+    also = [word for word, find in (("mirrored parts", r"\bmirror"), ("brims", r"\bbrim"), ("fuzzy skin", r"\bfuzzy skin"), ("ironing", r"\bironing"))
+            if any(re.search(find, t, re.I) for _, t in texts)]
+    return {"also": also, "folder": folder, "docs": [t for t, _ in texts if any((r["guide"] or {}).get("doc") == t for r in out)], "files": out}
 
 
 # --- doing it ---------------------------------------------------------------------------------
@@ -117,7 +121,7 @@ def _plate(models: dict, sent: dict) -> dict:
         m = models.get(str(p["id"]))
         if not m:
             raise projects.ProjectError("One of these STL files isn't in the project anymore. Open the page again.")
-        at = [{"x": float(a["x"]), "y": float(a["y"]), "spin": float(a.get("spin") or 0)} for a in p["at"]]
+        at = [{"x": float(a["x"]), "y": float(a["y"]), "spin": float(a.get("spin") or 0), **({"mirror": True} if a.get("mirror") is True else {})} for a in p["at"]]
         if not at or not all(math.isfinite(v) and v >= 0 for a in at for v in a.values()):
             raise ValueError
         own = {"walls": _count(p.get("walls"), 1, 20, "Walls"), "infill_pct": _count(p.get("infill_pct"), 0, 100, "Infill"),
@@ -174,7 +178,7 @@ class Batches:
 
     async def begin(self, pid: str, body: dict) -> dict:
         """
-        body: {stage, machine, plates: [{material, filament, process, parts: [{id, at: [{x, y, spin}], walls, infill_pct, supports}]}]}
+        body: {stage, machine, plates: [{material, filament, process, parts: [{id, at: [{x, y, spin, mirror}], walls, infill_pct, supports}]}]}
         """
         if self.busy(pid):
             raise projects.ProjectError("This project still has a batch on its way")

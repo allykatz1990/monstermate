@@ -66,7 +66,7 @@ const LAYOUT = (() => {
     for (let q = 0; q < 4; q++) { out.push({ q, w: g.w, h: g.h, runs: runs(g), area: g.cells.reduce((a, c) => a + c, 0) }); g = spin(g); }
     return out;
   }
-  const place = (b, t, [x, y], part, gap) => { put(b, t, x, y, gap); b.parts.push({ id: part.id, spin: t.q * 90, x, y, w: t.w, h: t.h, runs: t.runs }); };
+  const place = (b, t, [x, y], part, gap) => { put(b, t, x, y, gap); b.parts.push({ id: part.id, mirror: !!part.mirror, spin: t.q * 90, x, y, w: t.w, h: t.h, runs: t.runs }); };
 
   function onto(beds, part, bed, gap, edge, fresh) {                       // the first bed with room, or a new one
     for (const b of beds) {
@@ -90,13 +90,16 @@ const LAYOUT = (() => {
   }
 
   /*
-    parts: [{id, rows, size, count, group, first, pack}]. Only parts of one group (the material) share a bed.
+    parts: [{id, rows, size, count, mirrored, group, first, pack}]: count as it is and mirrored ones besides. Only parts of one group (the material) share a bed.
     "first" ones (test pieces) get the first bed to themselves; one without "pack" gets its own, with its copies.
-    Gives {beds: [{group, first, w, h, parts: [{id, spin, x, y, w, h, runs}]}], out: [ids that fit nowhere]}.
+    Gives {beds: [{group, first, w, h, parts: [{id, mirror, spin, x, y, w, h, runs}]}], out: [ids that fit nowhere]}.
   */
   function pack(parts, bed, gap, edge) {
     const beds = [], out = new Set(), blank = empty(bed, edge), fresh = () => ({ ...blank, taken: blank.taken.slice(), next: null, parts: [] });
-    parts = parts.map((p) => ({ ...p, turns: turns(p) }));
+    parts = parts.flatMap((p) => {
+      const wide = Math.max(Math.ceil(p.size[0] - 0.05), ...p.rows.map((r) => r[r.length - 1] || 0)), flip = (r) => r.map((_, i) => wide - r[r.length - 1 - i]);
+      return [p, { ...p, count: p.mirrored || 0, mirror: true, rows: p.rows.map(flip) }].filter((x) => x.count > 0).map((x) => ({ ...x, turns: turns(x) }));
+    });
     const tries = [(p) => p.turns[0].area, (p) => Math.max(p.turns[0].w, p.turns[0].h), (p) => p.turns[0].w * p.turns[0].h];
     const some = (list, more) => {
       let best = null;
@@ -112,7 +115,7 @@ const LAYOUT = (() => {
       const mine = parts.filter((p) => p.group === group), together = mine.filter((p) => p.pack);
       some(together.filter((p) => p.first), { group, first: true });
       some(together.filter((p) => !p.first), { group });
-      for (const p of mine) if (!p.pack) some([p], { group, first: p.first });
+      for (const id of new Set(mine.filter((p) => !p.pack).map((p) => p.id))) { const own = mine.filter((p) => p.id === id); some(own, { group, first: own[0].first }); }
     }
     for (const b of beds) middle(Object.assign(b, { w: blank.w, h: blank.h }), blank);
     beds.sort((a, b) => (b.first ? 1 : 0) - (a.first ? 1 : 0));

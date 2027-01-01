@@ -18,11 +18,15 @@ import re
 MATERIALS = ("PETG", "PCTG", "PLA", "ASA", "ABS", "TPU", "PA", "PC", "PP", "HIPS", "PVA")
 _MATERIAL = re.compile(r"(?<![A-Za-z])(" + "|".join(MATERIALS) + r")(?:\+|-CF|-GF)?(?![A-Za-z])")       # capitals only: "pa" and "pc" are words too
 # What a column is about, by the words in its head. The first one that fits counts.
-_COLUMNS = (("count", r"^(#|x|n|no\.?|pcs|pieces|number|amount|how many)$|qty|quantity|count|copies"), ("material", r"material|filament|plastic"),
+_COLUMNS = (("count", r"^(#|x|n|no\.?|pcs|pieces|number|amount|how many|(needed )?per \w+)$|qty|quantity|count|copies"), ("material", r"material|filament|plastic"),
             ("walls", r"walls?|perimeter|wall loops"), ("infill_pct", r"infill|density"), ("supports", r"supports?"), ("layer_height", r"layer height|layer \(mm\)|^layers?$"),
             ("lies", r"orient|lies|lay|bed|position|print(ed)? face|side down"), ("hours", r"hours?|time|duration"))
 _NUMBER = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8}
 _DONT = re.compile(r"(do not|don'?t|never|no need to) (re)?print|not (to be )?printed|leave (it|them|this|these) out", re.I)
+
+
+# "1 as is + 1 mirrored", "2 + 2 mirrored", "1 as is (left) + 1 mirrored (right)"
+_PAIR = r"(\d+)(?: as is)?(?: \([^)]*\))? ?(?:\+|and|,) ?(\d+) mirrored"
 
 
 def _plain(text: str) -> str:
@@ -150,28 +154,75 @@ def _table(lines: list[str], names: dict):
                     rest.append(_plain(c))      # "16 for one lantern: 4 of each": shown, so you can judge it
             elif i != at:
                 rest.append(_plain(c))
-        note = " ".join(x for x in rest if x)
+        note = " ".join(x for x in rest if x) if len(files) < 4 else ""      # a line about many files says little about each
+        said = " ".join(_plain(c) for i, c in enumerate(r) if i != at)
+        if m := re.search(_PAIR, said, re.I):
+            v["count"], v["mirrored"] = int(m[1]), int(m[2])
+        elif re.search(r"\bhalf mirrored\b", said, re.I) and v.get("count", 0) % 2 == 0 and v.get("count"):
+            v["count"] = v["mirrored"] = v["count"] // 2
         out.append((files, {**values(note), **v}, lies, note))
     return out, {}
 
 
-def read(docs: list[tuple[str, str]], stems: list[str]) -> dict:
-    """docs: [(title, text)], the most important one first. stems: file names without .stl."""
+def _listed(text: str, names: dict) -> dict:
+    """Counts in running text: `rail_post` 15, `corner_post`: 2 + 2 mirrored, `_side`: 1 each, 3 of each `hull_`"""
+    out, t = {}, re.sub(r"\*\*", "", text)
+    for m in re.finditer(r"`([\w-]+)(?:\.stl)?`:? (\d{1,2})\b(?! ?(?:%|mm|cm|m\b|g\b|h\b|x\b|walls?)|\.\d)", t):
+        pair = re.match(_PAIR, t[m.start(2):], re.I)
+        out |= {n: {"count": int(pair[1] if pair else m[2]), **({"mirrored": int(pair[2])} if pair else {})} for n in _called(m[1], names) if n not in out}
+    for m in re.finditer(r"(\d{1,2}) of each `([\w-]+)`", t):
+        out |= {n: {"count": int(m[1])} for n in _called(m[2], names) if n not in out}
+    return {n: v for n, v in out.items() if all(_sane("count", x) or not x for x in v.values())}
+
+
+def _called(word: str, names: dict) -> list[str]:
+    """The files a word in a guide means: its name, or for `_side` and `hull_` all that end or begin like that."""
+    w = word.lower()
+    if w in names:
+        return [names[w]]
+    return [n for key, n in names.items() if (w.startswith("_") and key.endswith(w)) or (w.endswith("_") and key.startswith(w))]
+
+
+def read(docs: list[tuple[str, str]], stems: list[str], folder: str = "", others: list[str] = ()) -> dict:
+    """
+    docs: [(title, text)], the most important one first. stems: file names without .stl.
+    folder: where these files are, others: the project's other folders. A line of a table
+    that names another folder isn't about these files.
+    """
     names = {s.lower(): s for s in stems}
+    mine = folder.split("/")[-1].lower()
+    strange = {o.split("/")[-1].lower() for o in others} - {mine, ""}
+    cell = lambda line: _plain(_cells(line)[0]).lower()                 # noqa: E731
     out: dict[str, dict] = {}
     for title, text in docs:
         blocks = list(_blocks(text))
-        rows, general = [], {}             # general: {section: settings said for everything in it}
+        told: set = set()
+        rows, general, twice = [], {}, set()       # general: {section: settings said for everything in it}
+        counts: dict = {}                  # {name: (section, {count, mirrored})}
+        whole: list = []                   # sections with a line about all of this folder
         for section, kind, lines in blocks:
             if kind == "table":
+                lines = [x for x in lines if cell(x) not in strange]
+                if mine and (own := [x for x in lines if cell(x) == mine]):        # a line about this whole folder
+                    general.setdefault(section, {})
+                    whole.append(section)
+                    if (m := re.search(r"\b(\d{1,2}) of each\b(?! `)", " ".join(own))) and not re.search(r"\b(except|rest|but)\b", " ".join(own)):
+                        counts = {**{n: (section, {"count": int(m[1])}) for n in stems}, **counts}
                 found, said = _table(lines, names)
                 rows += [(len(found), section, *r) for r in found]
                 general.setdefault(section, {}).update(said)
+                for line in lines:
+                    counts.update({n: (section, v) for n, v in _listed(line, names).items()})      # a table knows better than a sentence
+                    told |= set(_listed(line, names))
             else:
+                counts.update({n: (section, v) for n, v in _listed(" ".join(lines), names).items() if n not in counts and n not in told})
                 for s in re.split(r"(?<=[.!?:])\s+(?=[A-Z*`\d-])", " ".join(lines)):
                     if not _mentions(s, names):
                         for k, v in values(s).items():
-                            general.setdefault(section, {}).setdefault(k, v)
+                            if general.setdefault(section, {}).setdefault(k, v) != v:
+                                twice.add((section, k))      # "Hulls: 5 walls. Everything else: 3 walls."
+        for section, k in twice:                             # which one counts for which part can't be told, so neither does
+            general[section].pop(k, None)
         # The table that names the most files is the print table. Another one may mention a part by the way.
         rows = [r[1:] for r in sorted(rows, key=lambda r: -r[0])]
         listed = {f for _, files, *_ in rows for f in files}
@@ -193,6 +244,13 @@ def read(docs: list[tuple[str, str]], stems: list[str]) -> dict:
                 if kind == "text" and general.get(section) and re.search(r"\b(every|all|each|any) (of )?(the )?(file|part|piece)s?\b", " ".join(lines), re.I):
                     for f in stems:
                         out.setdefault(f, {"values": dict(general[section]), "from": dict.fromkeys(general[section], "all"), "lies": "", "note": "", "doc": title, "order": 10 ** 5, "skip": ""})
+        # Files without a line of their own: the ones with a count, and all of a folder that has a line.
+        for f, (section, v) in {**{n: (s, {}) for s in whole for n in stems}, **counts}.items():
+            shared = {**everywhere, **general.get(section, {})}
+            x = out.setdefault(f, {"values": dict(shared), "from": dict.fromkeys(shared, "all"), "lies": "", "note": "", "doc": title, "order": 10 ** 5, "skip": ""})
+            if x["from"].get("count") != "row":
+                x["values"].update(v)
+                x["from"].update(dict.fromkeys(v, "row"))
         for section, kind, lines in blocks:
             if kind != "text":
                 continue
@@ -201,8 +259,8 @@ def read(docs: list[tuple[str, str]], stems: list[str]) -> dict:
                     for f in _mentions(s, names):
                         if f not in listed and f not in out:       # a row in the print table has the last word
                             out[f] = {"values": {}, "from": {}, "lies": "", "note": _plain(s), "doc": title, "order": 10 ** 6, "skip": "dont"}
-    for f in stems:                        # strap_print_2.stl, clip_x4.stl
-        if (m := re.search(r"(?:^|[_\- ])(?:print|qty|x)[_\- ]?(\d{1,2})$", f, re.I)) and _sane("count", int(m[1])):
+    for f in stems:                        # strap_print_2.stl. Not clip_x4.stl: that one may hold all four already
+        if (m := re.search(r"(?:^|[_\- ])(?:print|qty)[_\- ]?(\d{1,2})$", f, re.I)) and _sane("count", int(m[1])):
             x = out.setdefault(f, {"values": {}, "from": {}, "lies": "", "note": "", "doc": "", "order": 10 ** 5, "skip": ""})
             if "count" not in x["values"]:
                 x["values"]["count"], x["from"]["count"] = int(m[1]), "name"
