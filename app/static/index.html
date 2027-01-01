@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#121417">
 <title>MonsterMate</title>
-<link rel="stylesheet" href="/static/style.css">
+<link rel="stylesheet" href="/static/style.css?v={version}">
 </head>
 <body>
 <header>
@@ -13,6 +13,7 @@
   <nav>
     <button data-tab="printers" class="on">Printers</button>
     <button data-tab="projects">Projects</button>
+    <button data-tab="view">3D view</button>
     <button data-tab="files" hidden>Pi Slicer</button>
     <button data-tab="lapses">Time lapses</button>
     <button data-tab="settings">Settings</button>
@@ -21,11 +22,16 @@
 <main>
   <section id="printers"></section>
   <section id="projects" hidden></section>
+  <section id="view" hidden></section>
   <section id="files" hidden></section>
   <section id="lapses" hidden></section>
   <section id="settings" hidden></section>
 </main>
 <div id="toast" role="status"></div>
-<script src="/static/app.js"></script>
+<script src="/static/vendor/marked-18.4.5.js"></script>
+<script src="/static/vendor/dompurify-3.5.3.js"></script>
+<script src="/static/docs.js?v={version}"></script>
+<script src="/static/viewer.js?v={version}"></script>
+<script src="/static/app.js?v={version}"></script>
 </body>
 </html>

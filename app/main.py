@@ -11,18 +11,21 @@ JSON API.
   GET  /api/lapses/{printer}/{id}/last.jpg its newest still
   POST /api/lapses/{printer}/{id}/remake   make the video again from the stills
   GET  /api/files                          Pi Slicer's finished files
-  GET  /api/files/{job}/preview.png        a file's picture
+  GET  /api/files/{job}/preview.png        a file's picture   (.../gcode: the file, for the 3D view)
   GET  /api/send/{printer}/{job}           what the send screen shows
   POST /api/send/{printer}/{job}           send it (and start it, if asked)
   GET  /api/projects                       projects, how much is left, free disk space
   POST /api/projects                       {name}: a new project
   GET  /api/projects/{project}             its stages and files
   POST /api/projects/{project}/plan        [{path, size}]: where a folder's files will go
-  PUT  /api/projects/{project}/file?path=  one G-code file, as the plain request body
+  PUT  /api/projects/{project}/file?path=  one G-code, 3MF or .md file, as the plain request body
   PUT  /api/projects/{project}/zip         a zip, unpacked in the background
   POST /api/projects/{project}/order       {stage, by}: move a stage up or down
   POST /api/projects/{project}/delete      the project and all its files
-  POST .../files/{file}/printed, .../delete   GET .../files/{file}/picture
+  POST /api/projects/{project}/note        {stage, text}: a note on a stage, or on the project without one
+  GET  /api/projects/{project}/bases.zip   all its 3MF files
+  POST .../files/{file}/printed, .../delete   GET .../files/{file}/picture, .../gcode
+  GET  .../bases/{file}/file, .../docs/{file}/file   POST .../delete   a 3MF or an .md file
   GET  /api/send/{printer}/file/{project}/{file}, POST   the send screen for one of them
   GET  /api/printfile/{word}/{name}        where a Kobra fetches the print it was told to start
   GET  /api/settings, POST /api/settings   printers and add-ons
@@ -34,7 +37,7 @@ import pathlib
 import re
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import config, projects, sender, timelapse
@@ -42,7 +45,7 @@ from .addons import AddonError
 from .camera import BOUNDARY
 from .watcher import Watchers
 
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 STATIC = pathlib.Path(__file__).parent / "static"
 watchers = Watchers()
 
@@ -152,6 +155,12 @@ async def preview(job_id: str):
                     headers={"Cache-Control": "max-age=86400"})
 
 
+@app.get("/api/files/{job_id}/gcode")
+async def job_gcode(job_id: str):
+    """Pi Slicer's file, passed on as it comes in: the 3D view runs in the browser, which can't ask Pi Slicer itself."""
+    return StreamingResponse(await watchers.slicer.pieces(_job_id(job_id)), media_type="application/octet-stream")
+
+
 @app.get("/api/send/{printer_id}/{job_id}")
 async def send_options(printer_id: str, job_id: str):
     return await sender.options(_watch(printer_id), watchers.slicer, watchers.spoolman, _job_id(job_id))
@@ -256,6 +265,51 @@ def project_picture(pid: str, fid: str):
     return FileResponse(projects.ROOT / pid / "thumbs" / fid, media_type="image/png", headers={"Cache-Control": "no-cache"})
 
 
+@app.get("/api/projects/{pid}/files/{fid}/gcode")
+def project_gcode(pid: str, fid: str):
+    return _plain(projects.there(pid, fid))
+
+
+@app.post("/api/projects/{pid}/note")
+async def project_note(pid: str, request: Request):
+    body = await request.json()
+    stage = body.get("stage")
+    projects.set_note(pid, None if stage is None else str(stage), body.get("text"))
+    return {"ok": True}
+
+
+@app.get("/api/projects/{pid}/bases.zip")
+def project_bases(pid: str):
+    return StreamingResponse(projects.bases_zip(pid), media_type="application/zip",
+                             headers={"Content-Disposition": f'attachment; filename="{config.slug(projects.get(pid)["name"], 80)}-3mf.zip"'})
+
+
+def _plain(path: pathlib.Path, save: bool = False) -> FileResponse:
+    """
+    An uploaded file, as nothing but data. Whatever is in it, a browser that opens this
+    address must not run it, so it's never sent as a web page and never guessed at.
+    """
+    return FileResponse(path, media_type="application/octet-stream", filename=path.name if save else None,
+                        headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "no-cache"})
+
+
+@app.get("/api/projects/{pid}/{on}/{fid}/file")
+def project_other(pid: str, on: str, fid: str, download: int = 0):
+    return _plain(projects.there(pid, fid, _other(on)), bool(download) or on == "bases")
+
+
+@app.post("/api/projects/{pid}/{on}/{fid}/delete")
+def project_other_delete(pid: str, on: str, fid: str):
+    projects.remove(pid, fid, _other(on))
+    return {"ok": True}
+
+
+def _other(on: str) -> str:
+    if on not in ("bases", "docs"):
+        raise HTTPException(404, "No such file")
+    return on
+
+
 @app.get("/api/send/{printer_id}/file/{pid}/{fid}")
 async def send_file_options(printer_id: str, pid: str, fid: str):
     return await sender.file_options(_watch(printer_id), len(watchers.all) == 1, watchers.spoolman, pid, fid)
@@ -353,9 +407,18 @@ async def post_settings(request: Request):
 
 # --- the page -------------------------------------------------------------------------
 
+# The browser's own lock, behind the cleaning that app/static/docs.js does: only scripts from
+# this app run, so a script inside an uploaded .md file could not, even if one got through.
+# Pictures may come from https addresses, as in any README, but not from plain http ones:
+# those are mostly devices on your own network, and some of them do things when asked.
+CSP = ("default-src 'self'; script-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline'; "
+       "img-src 'self' data: blob: https:; object-src 'none'; base-uri 'none'; form-action 'none'")
+
+
 @app.get("/")
 def index():
-    return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
+    page = (STATIC / "index.html").read_text(encoding="utf-8").replace("{version}", VERSION)     # so an update never runs with old scripts
+    return HTMLResponse(page, headers={"Cache-Control": "no-cache", "Content-Security-Policy": CSP})
 
 
 app.mount("/static", StaticFiles(directory=STATIC), name="static")

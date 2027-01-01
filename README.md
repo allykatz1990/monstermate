@@ -6,7 +6,8 @@ A small companion for [FDM Monster](https://github.com/fdm-monster/fdm-monster) 
 - **One camera, many viewers:** an ESP32 camera can only feed one viewer at a time. MonsterMate connects to it once and passes the picture on to everyone, FDM Monster included.
 - **What's in the ACE:** each slot's material and color, the Spoolman spool in it and the grams left (tagged with [SpoolTag](https://github.com/allykatz1990/spooltag) or any app that sets the slot's spool). A warning shows when the ACE drops out, with the time and the layer.
 - **Send files from [Pi Slicer](https://github.com/allykatz1990/pislicer) to a free printer:** pick the ACE slot, and level the bed, run flow calibration or dry the filament with it. It never sends to a busy printer, and nothing starts by itself.
-- **Projects:** upload sliced files from your computer, as a zip, a folder or one by one. Folders become stages, each file shows its picture, time and grams, and a file is checked off when its print finishes. You always see how many files, hours and grams are left.
+- **Projects:** upload sliced files from your computer, as a zip, a folder or one by one. Folders become stages, each file shows its picture, time and grams, and a file is checked off when its print finishes. You always see how many files, hours and grams are left. The slicer's 3MF files are kept with them, and so are your notes and .md guides.
+- **3D view:** look at any sliced plate from all sides, and go through it layer by layer, on a phone too.
 - **Several printers:** any mix of Moonraker printers. The ACE parts only show for a printer that has one.
 - **Gentle on the printer:** one small question every few seconds, no websocket, and never the printer's own webcam. A Kobra S1's processor is easily overloaded, and that has been linked to its ACE dropping out mid-print.
 
@@ -86,10 +87,35 @@ Boat.zip
 - Adding the same zip or folder again only brings in what's new. A file that was sliced again replaces the old one and is open again.
 - **Names:** a slicer names a plate after its first part, which hides the rest. **Rename** takes any name, or makes one from the parts on the plate, like `Plate 11: hull_3, lid_1`. **Name plates by their parts**, at the bottom of a project, does all of them at once and leaves the ones you named yourself. The file and the name of a plate the printer already got don't change.
 - **Checking off:** by hand, or by itself when the printer was seen printing that file and then reports it complete. A cancelled or failed print stays open. This works for prints started here, or with **Send only** and then on the printer's own screen.
-- Only G-code is taken from a zip. A zip with paths that point outside it is refused, and nothing is unpacked unless 5 GB of disk stays free (`TIMELAPSE_MIN_FREE_GB`).
+- G-code, 3MF and .md files are taken from a zip, and everything else is left out. A zip with paths that point outside it is refused, and nothing is unpacked unless 5 GB of disk stays free (`TIMELAPSE_MIN_FREE_GB`).
 - The files are in `data/projects`. Deleting a project on the page deletes them there, never on your computer.
 
 A project file goes to a Kobra with an ACE the same way Pi Slicer sends one: over the printer's LAN Mode, which has to be on. The printer then downloads the file from MonsterMate. The file has to use one filament; for more, use **Send only** and pick the slots on the printer's screen.
+
+### 3MF files
+
+A `.3mf` in a zip or folder isn't a plate, so it goes to the project's **3MF files** by itself. Download one from there, or all of them as one zip, when you want to change a plate and slice it again.
+
+- Each one is matched to its plate, which then gets a **3MF** button. It goes by the name (`lid_1_plate(02).3mf`), by the parts on the plate (Anycubic Slicer Next, OrcaSlicer and Bambu Studio write them into the 3MF), or by the plate's number (`plate 2.3mf` in the same folder). One 3MF with several plates belongs to all of them.
+- When two plates fit equally well, it isn't matched and is only listed.
+- You can add them to a project that has its plates already. Nothing you have is sent or changed again.
+
+### Guides and notes
+
+- **Guides:** add `.md` files, and read them under **Overview**, with a menu to pick one. Headings, tables, check lists, code, GitHub's `[!WARNING]` boxes and links between the files all work. Adding a file with the same name again replaces it.
+- **Notes:** every project and every stage has room for a note of your own. Markdown works there too.
+- Pictures in a guide show when their address starts with `https://`. Picture files next to it aren't stored.
+- Nothing in a guide can run: it is cleaned by [DOMPurify](https://github.com/cure53/DOMPurify), and the page only allows scripts that come with MonsterMate.
+
+## 3D view
+
+The **3D view** tab shows any plate of a project, and Pi Slicer's finished files. The **3D** button on a plate goes straight there.
+
+- Drag to turn it, pinch or scroll to zoom, and move the slider to look inside at any layer.
+- Color it by part, by line type, or in the color of the filament.
+- Your phone or computer does all the work. The Pi only sends the file, so it's safe to use during a print.
+- It needs a browser with WebGL 2, which every current one has.
+- To stay quick, infill and inner walls are only drawn for the layers near the one you look at.
 
 ## Sending a file from Pi Slicer
 
@@ -134,16 +160,20 @@ Python (FastAPI) and one plain web page, no build step.
 | `app/camera.py` | the camera relay and single stills |
 | `app/addons.py` | Pi Slicer and Spoolman |
 | `app/projects.py` | projects, stages, uploads, zips, and checking files off |
+| `app/threemf.py` | what a 3MF says about its plates, and which plate it belongs to |
 | `app/gcode.py` | what a sliced file says about itself: time, grams, printer, picture |
 | `app/lan.py` | starting a project file over a Kobra's LAN Mode (a copy of Pi Slicer's `ace.py`) |
 | `app/sender.py` | the send screen's options, its checks, and sending |
 | `app/config.py` | every setting |
 | `app/main.py` | the web server and its API |
-| `app/static/` | the page |
+| `app/static/app.js` | the page |
+| `app/static/docs.js` | guides, notes and 3MF files on the page |
+| `app/static/viewer.js`, `gcode-worker.js` | the 3D view, and its reading of the G-code |
+| `app/static/vendor/` | [marked](https://github.com/markedjs/marked) (MIT) and [DOMPurify](https://github.com/cure53/DOMPurify) (Apache-2.0), unchanged, so nothing is loaded from the internet |
 
 ### Tests
 
-They run the real app and real ffmpeg against a pretend printer (with its LAN Mode), camera, Pi Slicer and Spoolman (`tests/fake_*.py`), so no printer is needed:
+They run the real app and real ffmpeg against a pretend printer (with its LAN Mode), camera, Pi Slicer and Spoolman (`tests/fake_*.py`), so no printer is needed. One test also wants Node.js and is skipped without it:
 
 ```sh
 pip install -r requirements.txt pytest pillow python-multipart websockets

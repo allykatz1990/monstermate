@@ -84,6 +84,22 @@ class PiSlicer:
         except httpx.HTTPError:
             raise AddonError("Pi Slicer didn't hand over the file")
 
+    async def pieces(self, job_id: str):
+        """The same file for someone who wants to read along. Errors come before the first piece."""
+        await self._call("GET", f"/api/jobs/{job_id}")
+        r = await self.http.send(self.http.build_request("GET", f"/api/jobs/{job_id}/download"), stream=True)
+        if r.is_error:
+            await r.aclose()
+            raise AddonError("Pi Slicer didn't hand over the file")
+
+        async def run():
+            try:
+                async for piece in r.aiter_bytes(1 << 18):
+                    yield piece
+            finally:
+                await r.aclose()
+        return run()
+
 
 class Spoolman:
     """Spools by number, asked for at most once a minute."""

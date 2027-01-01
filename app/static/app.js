@@ -1,4 +1,5 @@
-// app.js: the whole page. Plain JavaScript, no build step.
+// app.js: the page, except a project's guides and 3MF files (docs.js) and the 3D view
+// (viewer.js). Plain JavaScript, no build step.
 // It asks this server for its state every few seconds. The server answers from
 // what it saw last, so leaving the page open never adds load to the printer.
 "use strict";
@@ -201,6 +202,8 @@ async function sendScreen(what, printer, box) {
 
 let project = null;                        // the one that is open, or null for the list
 const upload = { now: null };              // {text, share} while files are on their way from this browser
+const PARTS = [["plates", "Plates"], ["overview", "Overview"], ["bases", "3MF files"]];      // what an open project can show
+let part = remembered("mm-part") || "plates";
 const closed = new Set();                  // stages folded shut by hand
 const left = (t) => t.files === 0 ? "No files yet" : t.printed === t.files ? "All printed"
   : `${t.files - t.printed} of ${t.files} left, ${time(t.seconds_left)}, ${t.grams_left} g`;
@@ -210,7 +213,7 @@ async function drawProjects() {
   const box = $("#projects");
   if (box.querySelector(".sendbox, input[type=text]:focus")) return;      // don't redraw under someone's fingers
   const data = project ? await api(`/api/projects/${project}`) : await api("/api/projects");
-  const now = JSON.stringify([project, data, upload.now && upload.now.text]);
+  const now = JSON.stringify([project, part, data, upload.now && upload.now.text]);
   if (box.dataset.now === now && box.children.length) return;
   box.dataset.now = now;
   box.className = project ? "one" : "";
@@ -231,7 +234,7 @@ function addButtons(el, open) {
         try {
           const top = b.dataset.k === "folder" ? files[0].webkitRelativePath.split("/")[0] : b.dataset.k === "zip" ? files[0].name.replace(/\.zip$/i, "") : "";
           project = await open(top);
-          await (b.dataset.k === "zip" ? sendZip(files[0]) : sendFiles(files));
+          await (b.dataset.k === "zip" ? sendZip(files[0]) : sendFiles(files, project));
         } catch (e) { toast(e.message); }
         upload.now = null; redraw();
       };
@@ -258,19 +261,19 @@ function progress(text, share) {
   const el = $("#up"); if (el) el.innerHTML = `<div>${esc(text)}</div>${bar(share)}<div class="dim">Keep this page open until it's done.</div>`;
 }
 
-async function sendFiles(files) {
-  const pid = project, sizes = files.map((f) => ({ path: f.webkitRelativePath || f.name, size: f.size }));
+async function sendFiles(files, pid) {
+  const sizes = files.map((f) => ({ path: f.webkitRelativePath || f.name, size: f.size }));
   const plan = await api(`/api/projects/${pid}/plan`, sizes);      // the Pi decides on stages and skips what it has
   const todo = files.map((f, i) => [f, plan[i]]).filter(([, p]) => !p.skip), total = todo.reduce((n, [f]) => n + f.size, 0) || 1;
-  if (!todo.length) return toast(plan.some((p) => p.path) ? "All of these are here already" : "There are no G-code files in there");
-  let done = 0;
+  if (!todo.length) return toast(plan.some((p) => p.path) ? "All of these are here already" : "There are no G-code, 3MF or .md files in there");
+  let done = 0, added = 0;
   for (const [n, [f, p]] of todo.entries()) {
     const show = (b) => progress(`Sending file ${n + 1} of ${todo.length}: ${f.name}`, (done + b) / total);
     show(0);
-    await put(`/api/projects/${pid}/file?path=${encodeURIComponent(p.path)}`, f, show);
+    added += (await put(`/api/projects/${pid}/file?path=${encodeURIComponent(p.path)}`, f, show)).added;
     done += f.size;
   }
-  toast(`${todo.length} file${todo.length === 1 ? "" : "s"} added`);
+  toast(added ? `${added} file${added === 1 ? "" : "s"} added` : "All of these are here already");
 }
 
 async function sendZip(f) {
@@ -280,12 +283,13 @@ async function sendZip(f) {
 
 function drawProjectList(box, { projects, free_gb }) {
   box.innerHTML = `<div class="card"><h2>New project</h2><label>Name<input type="text" id="pname" placeholder="Leave empty to use the zip's or folder's name" autocomplete="off"></label><div class="add"></div>
-    <div class="dim" style="margin-top:10px">Folders become stages. ${free_gb} GB free for files.</div></div>`;
+    <div class="dim" style="margin-top:10px">Folders become stages. 3MF and .md files are sorted out by themselves. ${free_gb} GB free for files.</div></div>`;
   addButtons($(".add", box), async (top) => (await api("/api/projects", { name: $("#pname").value.trim() || top || "New project" })).id);
   for (const p of projects) {
     const el = document.createElement("div"); el.className = "card";
     el.innerHTML = `<h2>${esc(p.name)}</h2>${bar(p.files ? p.printed / p.files : 0)}<div class="dim">${left(p)}</div><div class="btns"><button class="b">Open</button></div>`;
-    $("button", el).onclick = () => { project = p.id; redraw(); };
+    $("button", el).onclick = () => { if (mayLeave()) { project = p.id; redraw(); } };
+    el.append(noteBox(p.id, null, p.note, redraw));
     box.append(el);
   }
 }
@@ -295,14 +299,19 @@ function drawProject(box, p) {
   box.innerHTML = `<div class="card"><button class="b small back">All projects</button><h2 style="margin-top:12px">${esc(p.name)}</h2>${bar(p.files ? p.printed / p.files : 0)}
       <div class="dim">${left(p)}</div>${upload.now ? `<div id="up" class="note go"></div>` : ""}
       ${w && !w.finished ? `<div class="note go">Unpacking ${w.done + 1} of ${w.total}: ${esc(w.name)}${bar(w.done / w.total)}<span class="dim">You can close this page.</span></div>` : ""}
-      ${w && w.finished && w.error ? `<div class="note bad">${esc(w.error)}</div>` : ""}<div class="add"></div></div>`;
+      ${w && w.finished && w.error ? `<div class="note bad">${esc(w.error)}</div>` : ""}<div class="add"></div>
+      <div class="parts">${PARTS.map(([k, name]) => `<button data-part="${k}" class="${k === part ? "on" : ""}">${name}${{ overview: p.docs.length, bases: p.bases.length }[k] ? ` (${p[{ overview: "docs", bases: "bases" }[k]].length})` : ""}</button>`).join("")}</div></div>`;
   if (upload.now) progress(upload.now.text, upload.now.share);
-  $(".back", box).onclick = () => { project = null; redraw(); };
+  $(".back", box).onclick = () => { if (mayLeave()) { project = null; redraw(); } };
+  box.querySelectorAll("[data-part]").forEach((b) => { b.onclick = () => { if (mayLeave()) { part = b.dataset.part; remembered("mm-part", part); redraw(); } }; });
   addButtons($(".add", box), async () => p.id);
+  if (part === "overview") return drawOverview(box, p, post);
+  if (part === "bases") return drawBases(box, p, post);
   p.stages.forEach((s, n) => {
     const el = document.createElement("details"), key = `${p.id}/${s.name}`; el.className = "card stage";
     el.open = !closed.has(key); el.ontoggle = () => { el.open ? closed.delete(key) : closed.add(key); };
     el.innerHTML = `<summary><div class="row"><h2>${esc(s.name || "No stage")}</h2>${tag(s.printed === s.files ? ["Done", "go"] : [`${s.printed} of ${s.files}`, ""])}</div><div class="dim">${left(s)}</div></summary>`;
+    el.append(noteBox(p.id, s.name, s.note, redraw));
     for (const f of s.items) el.append(fileLine(p, f, post));
     if (p.stages.length > 1) {
       const b = document.createElement("div"); b.className = "btns";
@@ -323,7 +332,7 @@ function drawProject(box, p) {
     } catch (x) { toast(x.message); }
     redraw();
   };
-  $(".rm", del).onclick = () => { if (confirm(`Delete "${p.name}" and its ${p.files} files from the Pi? This can't be undone. The files on your computer stay.`)) api(`/api/projects/${p.id}/delete`, {}).then(() => { project = null; redraw(); }).catch((e) => toast(e.message)); };
+  $(".rm", del).onclick = () => { if (confirm(`Delete "${p.name}" and its ${[[p.files, "plate"], [p.bases.length, "3MF file"], [p.docs.length, "guide"]].filter(([n], i) => n || !i).map(([n, w]) => `${n} ${w}${n === 1 ? "" : "s"}`).join(", ")} from the Pi? This can't be undone. The files on your computer stay.`)) api(`/api/projects/${p.id}/delete`, {}).then(() => { project = null; redraw(); }).catch((e) => toast(e.message)); };
   box.append(del);
 }
 
@@ -334,9 +343,10 @@ function fileLine(p, f, post) {
     ${f.thumb ? `<img loading="lazy" alt="" src="/api/projects/${p.id}/files/${f.id}/picture?${f.size}">` : `<span class="none"></span>`}
     <div><div class="file" title="${esc(f.name)}">${esc(f.title)}</div>${f.title !== f.slicer_title ? `<div class="dim file">${esc(f.slicer_title)}</div>` : ""}<div class="dim">${esc([f.seconds && time(f.seconds), f.grams && `${Math.round(f.grams)} g`, f.material].filter(Boolean).join(", "))}</div>
       ${f.printed ? `<div class="dim">Printed ${day(f.printed.at)}</div>` : f.last ? `<div class="dim">The last try was ${f.last.result === "cancelled" ? "cancelled" : "a failed print"}, ${day(f.last.at)}</div>` : ""}</div>
-    <div class="btns"><button class="b small send">Send</button><button class="b small link name">Rename</button><button class="b small link del">Delete</button></div><div class="s"></div>`;
+    <div class="btns"><button class="b small send">Send</button><button class="b small see">3D</button>${f.bases.map((b) => `<a class="b small" title="Download the slicer project of this plate" href="/api/projects/${p.id}/bases/${b}/file" download>3MF</a>`).join("")}<button class="b small link name">Rename</button><button class="b small link del">Delete</button></div><div class="s"></div>`;
   $("input", el).onchange = (e) => post(`files/${f.id}/printed`, { printed: e.target.checked });
   $(".send", el).onclick = () => pickPrinter(`file/${p.id}/${f.id}`, $(".s", el)).catch((e) => toast(e.message));
+  $(".see", el).onclick = () => see3d(p.id, f.id);
   $(".name", el).onclick = () => renameBox(p, f, $(".s", el), post);
   $(".del", el).onclick = () => { if (confirm(`Delete ${f.title} from the Pi? The file on your computer stays.`)) post(`files/${f.id}/delete`); };
   return el;
@@ -361,7 +371,7 @@ function renameBox(p, f, box, post) {
   $(".no", box).onclick = close;
   input.focus(); input.select();
 }
-window.addEventListener("beforeunload", (e) => { if (upload.now) e.preventDefault(); });
+window.addEventListener("beforeunload", (e) => { if (upload.now || $("textarea.dirty")) e.preventDefault(); });
 
 // --- Time lapses ------------------------------------------------------------------
 
@@ -435,13 +445,13 @@ async function drawSettings() {
 
 // --- Tabs and refresh --------------------------------------------------------------------
 
-const draw = { printers: drawPrinters, projects: drawProjects, files: drawFiles, lapses: drawLapses, settings: drawSettings };
+const draw = { printers: drawPrinters, projects: drawProjects, view: drawView, files: drawFiles, lapses: drawLapses, settings: drawSettings };
 function show(name) {
   tab = name;
   document.querySelectorAll("nav button").forEach((b) => b.classList.toggle("on", b.dataset.tab === name));
   document.querySelectorAll("main section").forEach((s) => { s.hidden = s.id !== name; });
   if (name !== "printers") { $("#printers").dataset.want = ""; $("#printers").replaceChildren(); }   // lets the camera rest
-  draw[name]().catch((e) => toast(e.message));
+  draw[name](true).catch((e) => toast(e.message));     // true: just opened, not the refresh below
 }
 document.querySelectorAll("nav button").forEach((b) => { b.onclick = () => show(b.dataset.tab); });
 setInterval(() => { if (!document.hidden && tab !== "settings") draw[tab]().catch(() => {}); }, 5000);

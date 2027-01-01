@@ -4,9 +4,15 @@ projects.py: sliced files from your computer, sorted into projects and stages.
   data/projects/<project>/project.json       names, print times, what's printed
   data/projects/<project>/files/<stage>/...  the G-code, in the folders you uploaded
   data/projects/<project>/thumbs/<id>        each file's picture
+  data/projects/<project>/bases/<stage>/...  slicer projects (.3mf), to download again later
+  data/projects/<project>/docs/<stage>/...   your guides and notes (.md)
 
 A "stage" is a folder: "batch one" in a zip becomes the stage "batch one". Two files
 with the same name in different stages are two different files.
+
+The three kinds are told apart by their ending, whichever way they come in. Only G-code
+counts as a plate: project.json lists the others under "bases" and "docs", so whatever
+reads its "files" (this app, or another one) never takes them for something to print.
 
 Files come in one by one or in a zip. Both are written to the disk as they arrive,
 never held in memory, and nothing starts if the disk would get too full.
@@ -23,12 +29,14 @@ import threading
 import time
 import zipfile
 
-from . import config, gcode
+from . import config, gcode, threemf
 
 ROOT = config.DATA_DIR / "projects"
 TMP = config.DATA_DIR / "tmp"                    # half-finished uploads; emptied on every start
 RUNNING = config.DATA_DIR / "running.json"       # {printer: file it is printing}, so a restart loses nothing
 ENDINGS = (".gcode", ".gco", ".g")
+MOST_DOC = 5_000_000                             # bytes; more text than that would only freeze a phone
+MOST_NOTE = 20_000                               # characters
 CHUNK = 1 << 20
 
 _lock = threading.RLock()                        # one change at a time: unpacking runs in its own thread
@@ -78,16 +86,30 @@ def get(pid: str) -> dict:
     return _all[pid]
 
 
-def file(pid: str, fid: str) -> dict:
-    f = get(pid)["files"].get(fid)
+def shelf(name: str) -> str | None:
+    """Where a file belongs, by its ending: "files" (plates), "bases" or "docs". Also the folder's name."""
+    name = name.lower()
+    return "files" if name.endswith(ENDINGS) else "bases" if name.endswith(".3mf") else "docs" if name.endswith((".md", ".markdown")) else None
+
+
+def file(pid: str, fid: str, on: str = "files") -> dict:
+    f = get(pid).get(on, {}).get(fid)            # projects from before 0.5.0 have no bases or docs
     if not f:
         raise ProjectError("No such file")
     return f
 
 
-def disk(pid: str, f: dict) -> pathlib.Path:
+def disk(pid: str, f: dict, on: str = "files") -> pathlib.Path:
     """Where a file is. Stage and name were cleaned before they were stored."""
-    return ROOT / pid / "files" / f["stage"] / f["name"]
+    return ROOT / pid / on / f["stage"] / f["name"]
+
+
+def there(pid: str, fid: str, on: str = "files") -> pathlib.Path:
+    """The same, for handing it out."""
+    path = disk(pid, file(pid, fid, on), on)
+    if not path.is_file():
+        raise ProjectError("This file is gone from the disk. Add it again.")
+    return path
 
 
 def free_gb() -> float:
@@ -113,7 +135,7 @@ def _part(text: str) -> str:
 
 def split(path: str) -> tuple[str, ...] | None:
     """
-    'a\\b/c.gcode' -> ('a', 'b', 'c.gcode'). None for what isn't G-code. A path that
+    'a\\b/c.gcode' -> ('a', 'b', 'c.gcode'). None for what isn't G-code, 3MF or Markdown. A path that
     points outside its own folder is refused, and with it the whole upload: no
     slicer or zip program makes one by accident.
     """
@@ -121,7 +143,7 @@ def split(path: str) -> tuple[str, ...] | None:
     raw = [p for p in path.split("/") if p not in ("", ".")]
     if path.startswith("/") or ".." in (p.strip() for p in raw) or re.match(r"[A-Za-z]:", path):
         raise ProjectError(f"Refused, because this path points outside its folder: {path[:100]}")
-    if not raw or not raw[-1].lower().endswith(ENDINGS) or raw[0] == "__MACOSX" or raw[-1].startswith("."):
+    if not raw or not shelf(raw[-1]) or raw[0] == "__MACOSX" or raw[-1].startswith("."):
         return None
     parts = tuple(_part(p) for p in raw)
     return parts if all(p.strip(". ") for p in parts) else None
@@ -138,6 +160,18 @@ def unwrap(paths: list[tuple[str, ...]], empty_project: bool) -> int:
             and (empty_project or any(len(p) > n + 2 for p in paths)):
         n += 1
     return n
+
+
+def places(paths: list, p: dict) -> list:
+    """
+    The place of every path in this project, None staying None. The plates decide which
+    outer folders go, so a readme lying next to them doesn't change what the stages are called.
+    """
+    real = [x for x in paths if x]
+    lead = next((found for on in ("files", "bases", "docs") if (found := [x for x in real if shelf(x[-1]) == on])), [])
+    n = unwrap(lead, not (p["files"] or p.get("bases")))
+    outer = lead[0][:n] if lead else ()
+    return [x and (x[n:] if x[:n] == outer and len(x) > n else x) for x in paths]
 
 
 WORDS = {w: i for i, w in enumerate("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen "
@@ -165,6 +199,17 @@ def shown(f: dict) -> str:
     return f.get("label") or title(f["name"])
 
 
+def doc_title(name: str) -> str:
+    """'build-instructions.md' -> 'Build instructions'"""
+    t = re.sub(r"[_\s-]+", " ", re.sub(r"\.\w+$", "", name)).strip()
+    return t[:1].upper() + t[1:] or name
+
+
+def base_title(name: str) -> str:
+    """Like title(), and a sliced plate saved as 'x.gcode.3mf' loses both endings."""
+    return title(re.sub(r"\.gcode(?=\.3mf$)", "", name, flags=re.I))
+
+
 # --- what the page shows ------------------------------------------------------------------------
 
 def _totals(files) -> dict:
@@ -185,20 +230,36 @@ def _stages(p: dict) -> list[str]:
 
 def listing() -> list[dict]:
     with _lock:
-        return [{"id": pid, "name": p["name"], **_totals(p["files"].values()), "work": work.get(pid)}
+        return [{"id": pid, "name": p["name"], "note": p.get("note"), **_totals(p["files"].values()), "work": work.get(pid)}
                 for pid, p in sorted(_all.items(), key=lambda x: natural(x[1]["name"]))]
+
+
+def _bases(p: dict) -> list[dict]:
+    """The 3MF files, each with the plates it was the source of ("for")."""
+    titles = {fid: (title(f["name"]), f.get("label") or "") for fid, f in p["files"].items()}
+    out = [{"id": bid, "title": base_title(b["name"]), "folder": b["stage"], **{k: b[k] for k in ("name", "size", "added")},
+            "for": threemf.match(base_title(b["name"]), b["stage"], b.get("plates") or [], p["files"], titles)}
+           for bid, b in p.get("bases", {}).items()]
+    return sorted(out, key=lambda b: (natural(b["folder"]), natural(b["title"])))
+
+
+def _docs(p: dict) -> list[dict]:
+    out = [{"id": did, "title": doc_title(d["name"]), "folder": d["stage"], "version": d["md5"][:8], **{k: d[k] for k in ("name", "size", "added")}}
+           for did, d in p.get("docs", {}).items()]
+    return sorted(out, key=lambda d: (natural(d["folder"]), natural(d["title"])))
 
 
 def detail(pid: str) -> dict:
     with _lock:
         p = get(pid)
-        stages = []
+        stages, bases, notes = [], _bases(p), p.get("notes", {})
         for s in _stages(p):
             files = sorted(((fid, f) for fid, f in p["files"].items() if f["stage"] == s), key=lambda x: natural(shown(x[1])))
-            stages.append({"name": s, **_totals(f for _, f in files),
-                           "items": [{"id": fid, "title": shown(f), "slicer_title": title(f["name"]), **{k: f.get(k) for k in (
-                               "name", "seconds", "grams", "material", "printed", "last", "thumb", "size")}} for fid, f in files]})
-        return {"id": pid, "name": p["name"], **_totals(p["files"].values()), "stages": stages, "work": work.get(pid)}
+            stages.append({"name": s, "note": notes.get(s), **_totals(f for _, f in files),
+                           "items": [{"id": fid, "title": shown(f), "slicer_title": title(f["name"]), "bases": [b["id"] for b in bases if fid in b["for"]], **{k: f.get(k) for k in (
+                               "name", "seconds", "grams", "material", "color", "printed", "last", "thumb", "size")}} for fid, f in files]})
+        return {"id": pid, "name": p["name"], "note": p.get("note"), **_totals(p["files"].values()), "stages": stages,
+                "bases": bases, "docs": _docs(p), "work": work.get(pid)}
 
 
 # --- your changes ---------------------------------------------------------------------------------
@@ -222,6 +283,25 @@ def create(name: str) -> str:
 def set_printed(pid: str, fid: str, on: bool) -> None:
     with _lock:
         file(pid, fid)["printed"] = {"at": _now(), "how": "you"} if on else None
+        _save(pid)
+
+
+def set_note(pid: str, stage: str | None, text) -> None:
+    """A note on a stage, or on the whole project when stage is None. Empty takes it away."""
+    text = str(text or "").replace("\r\n", "\n").strip()
+    if len(text) > MOST_NOTE:
+        raise ProjectError(f"A note can have {MOST_NOTE:,} characters, and this one has {len(text):,}. Add it as an .md file instead.")
+    note = {"text": text, "at": _now()} if text else None
+    with _lock:
+        p = get(pid)
+        if stage is None:
+            p["note"] = note
+        elif note:
+            if stage not in _stages(p):
+                raise ProjectError("No such stage")
+            p.setdefault("notes", {})[stage] = note
+        else:
+            p.get("notes", {}).pop(stage, None)
         _save(pid)
 
 
@@ -315,7 +395,7 @@ def move_stage(pid: str, stage: str, by: int) -> None:
         _save(pid)
 
 
-def remove(pid: str, fid: str | None) -> None:
+def remove(pid: str, fid: str | None, on: str = "files") -> None:
     """Delete one file, or the whole project when no file is given."""
     with _lock:
         if fid is None:
@@ -326,11 +406,12 @@ def remove(pid: str, fid: str | None) -> None:
             work.pop(pid, None)
             shutil.rmtree(ROOT / pid)
             return
-        f = file(pid, fid)
-        del _all[pid]["files"][fid]
+        f = file(pid, fid, on)
+        del _all[pid][on][fid]
         _save(pid)
-        disk(pid, f).unlink(missing_ok=True)
-        (ROOT / pid / "thumbs" / fid).unlink(missing_ok=True)
+        disk(pid, f, on).unlink(missing_ok=True)
+        if on == "files":
+            (ROOT / pid / "thumbs" / fid).unlink(missing_ok=True)
 
 
 def _now() -> str:
@@ -340,7 +421,7 @@ def _now() -> str:
 # --- files coming in ----------------------------------------------------------------------------------
 
 def _at(pid: str, stage: str, name: str):
-    return next(((fid, f) for fid, f in get(pid)["files"].items() if (f["stage"], f["name"]) == (stage, name)), (None, None))
+    return next(((fid, f) for fid, f in get(pid).get(shelf(name), {}).items() if (f["stage"], f["name"]) == (stage, name)), (None, None))
 
 
 def plan(pid: str, sent: list[dict]) -> list[dict]:
@@ -350,12 +431,12 @@ def plan(pid: str, sent: list[dict]) -> list[dict]:
     """
     paths = [split(str(x["path"])) for x in sent]
     with _lock:
-        n = unwrap([p for p in paths if p], not get(pid)["files"])
         out = []
-        for x, p in zip(sent, paths):
-            p = p and p[n:]
+        for x, p in zip(sent, places(paths, get(pid))):
             old = _at(pid, "/".join(p[:-1]), p[-1])[1] if p else None
-            out.append({"path": "/".join(p) if p else None, "skip": not p or bool(old and old["size"] == int(x["size"]))})
+            # The same size means the same file, except for text: fixing a typo often keeps the size.
+            out.append({"path": "/".join(p) if p else None,
+                        "skip": not p or bool(old and old["size"] == int(x["size"]) and shelf(p[-1]) != "docs")})
     room_for(sum(int(x["size"]) for x, o in zip(sent, out) if not o["skip"]))
     return out
 
@@ -363,15 +444,17 @@ def plan(pid: str, sent: list[dict]) -> list[dict]:
 class Incoming:
     """One file on its way in: write(chunk) as often as needed, then keep() or drop()."""
 
-    def __init__(self):
+    def __init__(self, name: str):
         self.path = TMP / secrets.token_hex(8)
         self.out = open(self.path, "wb")
         self.md5, self.tools, self.size = hashlib.md5(), gcode.Tools(), 0
+        self.plate = shelf(name) == "files"
 
     def write(self, chunk: bytes):
         self.out.write(chunk)
         self.md5.update(chunk)
-        self.tools.feed(chunk)
+        if self.plate:
+            self.tools.feed(chunk)
         self.size += len(chunk)
 
     def drop(self):
@@ -387,6 +470,8 @@ class Incoming:
             if old and old["md5"] == md5:
                 self.drop()
                 return False
+        if not self.plate:
+            return self._keep_other(pid, stage, name, md5)
         info, picture = gcode.read(self.path, self.tools.seen)
         on_plate = gcode.parts(self.path) if old and old.get("label_by") == "parts" else {}
         with _lock:
@@ -413,14 +498,33 @@ class Incoming:
         return True
 
 
+    def _keep_other(self, pid: str, stage: str, name: str, md5: str) -> bool:
+        """A 3MF or an .md file. A newer one under the same name takes the old one's place."""
+        on = shelf(name)
+        f = {"stage": stage, "name": name, "size": self.size, "md5": md5, "added": _now()}
+        if on == "bases":
+            f["plates"] = threemf.read(self.path)
+        elif self.size > MOST_DOC:
+            raise ProjectError(f"{name} is over {MOST_DOC // 1_000_000} MB, too much to show as a page")
+        with _lock:
+            p = get(pid)
+            fid = _at(pid, stage, name)[0] or secrets.token_hex(5)
+            to = disk(pid, f, on)
+            to.parent.mkdir(parents=True, exist_ok=True)
+            self.path.replace(to)
+            p.setdefault(on, {})[fid] = f
+            _save(pid)
+        return True
+
+
 async def receive(stream, pid: str, path: str, size: int) -> bool:
     """One file, straight from the browser to the disk."""
     parts = split(path)
     if not parts:
-        raise ProjectError("Only G-code files can be added")
+        raise ProjectError("Only G-code, 3MF and .md files can be added")
     get(pid)
     room_for(size)
-    inc = Incoming()
+    inc = Incoming(parts[-1])
     try:
         async for chunk in stream:
             inc.write(chunk)
@@ -467,14 +571,13 @@ def _look_into(path: pathlib.Path, pid: str) -> list[tuple[str, tuple[str, ...]]
             infos = [(i, split(i.filename)) for i in z.infolist() if not i.is_dir()]
     except (zipfile.BadZipFile, OSError, ValueError):
         raise ProjectError("That isn't a zip file, or it's damaged")
-    infos = [(i, p) for i, p in infos if p]
+    infos = [(i, p) for i, p in infos if p and not (shelf(p[-1]) == "docs" and i.file_size > MOST_DOC)]
     if not infos:
-        raise ProjectError("There are no G-code files in that zip")
+        raise ProjectError("There are no G-code, 3MF or .md files in that zip")
     if any(i.flag_bits & 1 for i, _ in infos):
         raise ProjectError("That zip has a password. Make one without.")
     room_for(sum(i.file_size for i, _ in infos))
-    n = unwrap([p for _, p in infos], not get(pid)["files"])
-    return [(i.filename, p[n:]) for i, p in infos]
+    return [(i.filename, p) for (i, _), p in zip(infos, places([p for _, p in infos], get(pid)))]
 
 
 def _unpack(path: pathlib.Path, pid: str, names: list) -> None:
@@ -484,7 +587,7 @@ def _unpack(path: pathlib.Path, pid: str, names: list) -> None:
         with zipfile.ZipFile(path) as z:
             for name, parts in names:
                 w["name"] = title(parts[-1])
-                inc = Incoming()
+                inc = Incoming(parts[-1])
                 try:
                     with z.open(name) as src:
                         while chunk := src.read(CHUNK):
@@ -502,6 +605,52 @@ def _unpack(path: pathlib.Path, pid: str, names: list) -> None:
     finally:
         path.unlink(missing_ok=True)
         w["finished"] = True
+
+
+# --- and out again ---------------------------------------------------------------------------------------
+
+class _Pipe:
+    """What zipfile writes, kept only until it has gone to the browser."""
+
+    def __init__(self):
+        self.parts = []
+
+    def write(self, data) -> int:
+        self.parts.append(bytes(data))
+        return len(data)
+
+    def flush(self):
+        pass
+
+    def take(self) -> bytes:
+        out, self.parts = b"".join(self.parts), []
+        return out
+
+
+def bases_zip(pid: str):
+    """
+    Every 3MF of a project in one zip, in its folders, made while it is being sent: no
+    second copy on the disk, and no work for the Pi, because a 3MF is packed already.
+    """
+    with _lock:
+        todo = [(f"{b['stage']}/{b['name']}".lstrip("/"), disk(pid, b, "bases")) for b in get(pid).get("bases", {}).values()]
+    if not todo:
+        raise ProjectError("This project has no 3MF files")
+    return _zip(todo)
+
+
+def _zip(todo: list):
+    pipe = _Pipe()
+    with zipfile.ZipFile(pipe, "w", zipfile.ZIP_STORED) as z:
+        for name, path in todo:
+            if not path.is_file():                # deleted meanwhile
+                continue
+            info = zipfile.ZipInfo.from_file(path, name, strict_timestamps=False)
+            with open(path, "rb") as src, z.open(info, "w") as out:
+                while chunk := src.read(CHUNK):
+                    out.write(chunk)
+                    yield pipe.take()
+    yield pipe.take()
 
 
 # --- which file is on which printer ---------------------------------------------------------------------
