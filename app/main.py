@@ -8,6 +8,7 @@ JSON API.
   GET  /api/state                          every printer, as last seen (never asks the printer)
   GET  /api/dryer/{printer}                the ACE's dryer: its limits and your last choice
   POST /api/dryer/{printer}                {on, temp, minutes}: start, change or stop it
+  POST /api/storage                        {temperature, unit, humidity, battery, age}: the air in the spools' box
   GET  /api/lapses                         finished and running time lapses
   GET  /api/lapses/{printer}/{id}/video    the video   (?download=1 to save it)
   GET  /api/lapses/{printer}/{id}/last.jpg its newest still
@@ -43,12 +44,12 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import config, dryer, projects, sender, timelapse
+from . import config, dryer, projects, sender, storage, timelapse
 from .addons import AddonError
 from .camera import BOUNDARY
 from .watcher import Watchers
 
-VERSION = "0.8.0"
+VERSION = "0.9.0"
 STATIC = pathlib.Path(__file__).parent / "static"
 watchers = Watchers()
 
@@ -132,11 +133,17 @@ def _shelf(spools: dict) -> dict | None:
 @app.get("/api/state")
 async def state():
     spools = await watchers.spoolman.get()          # asks Spoolman once a minute at most
-    return {"version": VERSION, "files": bool(watchers.slicer.url), "shelf": _shelf(spools), "printers": [
+    return {"version": VERSION, "files": bool(watchers.slicer.url), "shelf": _shelf(spools), "storage": storage.now(), "printers": [
         {"id": w.cfg["id"], "name": w.cfg["name"], "camera": w.has_camera, "timelapse": w.cfg["timelapse"],
          "checked": w.checked, "recording": w.recorder.live(),
          "ace": _ace(w, spools), **w.status}
         for w in watchers.all.values()]}
+
+
+@app.post("/api/storage")
+async def storage_reading(request: Request):
+    body = await request.json()
+    return {"ok": isinstance(body, dict) and storage.take(body)}
 
 
 @app.get("/api/dryer/{printer_id}")

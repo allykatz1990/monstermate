@@ -266,3 +266,19 @@ def test_the_dryer_of_a_printer_that_is_off(send_rig):
     send_rig.prn.post("/fake/power/0")
     wait_for(lambda: not send_rig.printer()["online"], what="the printer to go away")
     refused(send_rig.app.get("/api/dryer/kobra-s1"), "off or not answering")
+
+
+def test_the_air_in_the_storage_box(send_rig):
+    def said(**body):
+        return send_rig.app.post("/api/storage", json=body).json()["ok"], send_rig.app.get("/api/state").json()["storage"]
+    assert send_rig.app.get("/api/state").json()["storage"] is None
+    assert httpx.post(f"http://127.0.0.1:{APP}/api/storage", json={"humidity": 1}, trust_env=False).status_code == 403
+    ok, s = said(temperature="55.76", unit="°F", humidity="42", battery="100", age=30)          # Home Assistant's states are text
+    assert ok and (s["temperature"], s["unit"], s["humidity"], s["battery"], s["old"]) == (55.76, "F", 42, 100, False) and 25 < time.time() - s["at"] < 40
+    ok, s = said(temperature="unavailable", humidity="unknown", age=5)
+    assert not ok and s["humidity"] == 42                                                       # the last good one stays
+    for bad in ("nan", "inf", 4000, None, [1]):
+        assert not said(temperature=bad)[0]
+    ok, s = said(temperature=13, humidity=41, age=4 * 3600)                                     # the sensor went quiet, Home Assistant repeats it
+    assert ok and s["old"] and s["unit"] == "C" and s["battery"] is None
+    assert send_rig.app.post("/api/storage", json=[1]).json() == {"ok": False}

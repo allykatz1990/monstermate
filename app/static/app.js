@@ -150,25 +150,38 @@ async function dryerSend(printer, want, box, button, busy) {
 
 // --- The shelf: Spoolman's spools that are in no printer -----------------------------------
 
-function showShelf(shelf, box) {
+// The air in the storage box, from a sensor that Home Assistant passes on (storage.py).
+const DROP = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3c4 5 6 8 6 11a6 6 0 0 1-12 0c0-3 2-6 6-11z"/></svg>`;
+function air(a) {
+  if (!a) return "";
+  const hours = (Date.now() / 1000 - a.at) / 3600;
+  const reads = [a.temperature !== null && `<b>${Math.round(a.temperature)}°${a.unit}</b>`, a.humidity !== null && `<b>${Math.round(a.humidity)}%</b> humidity`].filter(Boolean).join(", ");
+  return `<div class="air ${a.old ? "old" : ""}">${DROP}<span>${reads} in the storage box</span></div>
+    ${a.old ? `<div class="note">That reading is ${hours < 48 ? `${Math.floor(hours)} hours` : `${Math.floor(hours / 24)} days`} old. Check the sensor in the box, and Home Assistant.</div>`
+      : a.battery !== null && a.battery <= 15 ? `<div class="note">The sensor in the storage box is down to ${Math.round(a.battery)}% battery</div>` : ""}`;
+}
+
+function showShelf(known, storage, box) {
   let el = $("#shelf", box);
-  if (!shelf) { if (el) el.remove(); return; }
+  if (!known && !storage) { if (el) el.remove(); return; }
+  const shelf = known || { spools: [], error: "" };        // a sensor, but no Spoolman
   if (!el) { el = document.createElement("aside"); el.id = "shelf"; el.className = "card"; box.append(el); }
-  const now = JSON.stringify(shelf);
+  const now = JSON.stringify([shelf, storage, storage && storage.old && Math.floor(Date.now() / 3600000)]);      // the hour: an old reading gets older
   if (el.dataset.now === now) return;
   el.dataset.now = now;
   const kinds = {}, all = shelf.spools, kg = (list) => `${(list.reduce((n, s) => n + (s.left_g || 0), 0) / 1000).toFixed(1)} kg`;
   const many = (n) => `${n} spool${n === 1 ? "" : "s"}`;
   for (const s of all) (kinds[s.material || "Other"] = kinds[s.material || "Other"] || []).push(s);
   el.innerHTML = `<div class="row"><h2>Spools in storage</h2><span class="dim">${all.length ? `${many(all.length)}, ${kg(all)}` : ""}</span></div>
-    ${shelf.error ? `<div class="note">${esc(shelf.error)}.${all.length ? " These are from the last time it did." : ""}</div>` : all.length ? "" : `<div class="dim" style="margin-top:8px">Every spool in Spoolman is in a printer</div>`}
+    ${air(storage)}
+    ${shelf.error ? `<div class="note">${esc(shelf.error)}.${all.length ? " These are from the last time it did." : ""}</div>` : all.length || !known ? "" : `<div class="dim" style="margin-top:8px">Every spool in Spoolman is in a printer</div>`}
     <div class="kinds">${Object.keys(kinds).sort().map((k) => `<div class="kind"><h3>${esc(k)}<span>${kinds[k].length > 1 ? kg(kinds[k]) : ""}</span></h3><div class="reels">${
       kinds[k].sort((a, b) => a.name.localeCompare(b.name) || (b.left_g || 0) - (a.left_g || 0)).map((s) =>
         `<div class="spool" title="${esc(`Spool ${s.id}${s.filled === null ? "" : `, about ${s.filled}% left`}`)}">${spoolReel(s)}<b>${esc(s.name || "No name")}</b><span class="dim">${esc(s.vendor)}</span><span>${grams(s)}</span></div>`).join("")}</div></div>`).join("")}</div>`;
 }
 
 async function drawPrinters() {
-  const box = $("#printers"), { printers, files, shelf } = await api("/api/state");
+  const box = $("#printers"), { printers, files, shelf, storage } = await api("/api/state");
   $('[data-tab="files"]').hidden = !files;           // only with Pi Slicer
   const want = printers.map((p) => `${p.id}|${p.camera}`).join();
   if (box.dataset.want !== want) {
@@ -182,7 +195,7 @@ async function drawPrinters() {
     $(".info", el).innerHTML = printerInfo(p);
     showDryer(p, el);
   }
-  showShelf(shelf, box);
+  showShelf(shelf, storage, box);
 }
 
 // --- Files: Pi Slicer's finished files, and the send screen ----------------------------
