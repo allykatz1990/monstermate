@@ -105,7 +105,7 @@ An `.stl` in a zip or folder goes to the project's **STL files**. There you can 
 
 A `.3mf` in a zip or folder isn't a plate, so it goes to the project's **3MF files** by itself. Download one from there, or all of them as one zip, when you want to change a plate and slice it again.
 
-- Each one is matched to its plate, which then gets a **3MF** button. It goes by the name (`lid_1_plate(02).3mf`), by the parts on the plate (Anycubic Slicer Next, OrcaSlicer and Bambu Studio write them into the 3MF), or by the plate's number (`plate 2.3mf` in the same folder). One 3MF with several plates belongs to all of them.
+- Each one is matched to its plate, which then gets a **3MF** button. It goes by the name (`lid_1_plate(02).3mf`), by the parts on the plate (Anycubic Slicer Next, OrcaSlicer and Bambu Studio write them into the 3MF), or by the plate's number (`plate 2.3mf` in the same folder). One 3MF with several plates belongs to all of them, twins included.
 - When two plates fit equally well, it isn't matched and is only listed.
 - You can add them to a project that has its plates already. Nothing you have is sent or changed again.
 

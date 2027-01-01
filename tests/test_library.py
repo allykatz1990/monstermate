@@ -65,6 +65,10 @@ def test_finding_its_plate():
     assert fits("plate 11.3mf", "", f) == ["c"] and fits("Batch two plate 11.3mf", "batch two", f) == ["c"]
     assert fits("propeller plate 11.3mf", "", f) == [] and fits("plate 11.3mf", "", f, [["seat"]]) == []      # something speaks against it
     assert fits("all of it.3mf", "", f, [["lid_1", "hull_4"], ["seat"], ["hull_5", "lid_1"]]) == ["a"]
+    # twins in a file with a whole batch: as many in the 3MF as there are plates, so all of them are its own
+    left = [["lid_1", "hull_5"], ["hull_5", "lid_1"], ["lid_1", "hull_4"]]
+    assert fits("all of it.3mf", "", f, left) == ["b", "c", "a"] and fits("all of it.3mf", "batch two", f, left) == ["b", "c", "a"]
+    assert fits("all of it.3mf", "", f, left[1:]) == ["a"]                                  # one twin too few: it can't say which
 
 
 # --- files coming in, and out again ---------------------------------------------------------

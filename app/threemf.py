@@ -132,9 +132,13 @@ def match(base_title: str, stage: str, plates: list[dict], files: dict[str, dict
     if len(plates) > 1:                          # one 3MF with a whole batch in it: every plate finds its own
         out = []
         for parts in plates:
-            hit = next((h for pool in pools if (h := by_parts(pool, parts))), None)
-            if hit and hit not in out:
-                out.append(hit)
+            # Twins, like a left and a right side on a plate each, look alike here. Which is which
+            # doesn't matter when this file has as many of them as there are: all are from it.
+            alike = sum(_same_parts(parts, other) for other in plates)
+            found = next((f for pool in pools if (f := [i for i in pool if _same_parts(files[i].get("parts") or {}, parts)])), [])
+            if len(found) > alike:
+                found = [h for h in (by_parts(found, parts),) if h]
+            out += [i for i in found if i not in out]
         if out:
             return out
     parts = plates[0] if len(plates) == 1 else {}
