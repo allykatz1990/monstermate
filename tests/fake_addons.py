@@ -168,6 +168,11 @@ def profiles():
             "filament": [row("My ASA", [kobra], material="ASA"), row("My PETG", [kobra], material="PETG"), row("Generic ASA", [big], material="ASA")]}
 
 
+@app.get("/api/temperatures")
+def temperatures(machine: str = "", filament: str = ""):
+    return {"nozzle": {"My PETG": 240, "My ASA": 260}.get(filament), "bed": 70, "filament": filament}
+
+
 @app.get("/api/v1/spool")
 def spools():
     return [{"id": 7, "remaining_weight": 87.4, "filament": {"name": "Black", "material": "ASA", "color_hex": "010101", "vendor": {"name": "Acme"}}},

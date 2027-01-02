@@ -29,9 +29,9 @@ async function openBatch(p, folder, box, again = null) {
   const begin = (again && all.machine.filter((m) => m.bed && fitting(m)).sort((x, y) => fitting(y) - fitting(x) || (y.name === was.machine) - (x.name === was.machine))[0] || all.machine.find((m) => m.name === all.picks.last) || { name: all.defaults.machine }).name;
   const also = again ? [] : [mirrors && "Some of these parts are needed mirrored, so check the Mirrored boxes.", rest && `The guide also talks about ${rest}. That comes from the print profile.`].filter(Boolean);
   el.innerHTML = `<div class="card"><div class="row"><h2>${again ? `Slice ${esc(f0.title)} again` : folder ? `Slice ${esc(folder)}` : "Slice a batch"}</h2><button class="b small link no">Back</button></div>
-      <div class="dim" style="margin-top:8px">${b.files.length} STL file${b.files.length === 1 ? "" : "s"}. ${again ? "The settings start out like last time. An empty box leaves it to the print profile." : `${b.sliced ? "The copies are the ones on the plates of this batch. " : ""}${b.docs.length ? `Read from <b>${b.docs.map(esc).join(", ")}</b>. Boxes with a dashed edge weren't in there, so look at those first. An empty box leaves it to the profile.` : b.sliced ? "Boxes with a dashed edge are a guess, so look at those first." : p.plan ? "The copies are the ones on the plates this project came with." : "No guide here says anything about them. Add an .md file with a table, or fill it in yourself."}`}</div>${b.docs.length || b.sliced || p.plan ? also.map((t) => `<div class="note">${t}</div>`).join("") : ""}
+      <div class="dim" style="margin-top:8px">${b.files.length} STL file${b.files.length === 1 ? "" : "s"}. ${again ? "The settings start out like last time. An empty box leaves it to the profile." : `${b.sliced ? "The copies are the ones on the plates of this batch. " : ""}${b.docs.length ? `Read from <b>${b.docs.map(esc).join(", ")}</b>. Boxes with a dashed edge weren't in there, so look at those first. An empty box leaves it to the profile.` : b.sliced ? "Boxes with a dashed edge are a guess, so look at those first." : p.plan ? "The copies are the ones on the plates this project came with." : "No guide here says anything about them. Add an .md file with a table, or fill it in yourself."}`}</div>${b.docs.length || b.sliced || p.plan ? also.map((t) => `<div class="note">${t}</div>`).join("") : ""}
       <label>Printer<select class="machine">${all.machine.map((m) => option(m.name, label(m), m.name === begin)).join("")}</select></label>
-      <div class="mats"></div>${again && (was.process || was.filament) ? `<div class="dim" style="margin-top:10px">Last time it was sliced with ${[was.filament, was.process].filter(Boolean).map((x) => `<b>${esc(x)}</b>`).join(" and ")}${have("filament") && have("process") ? "" : ", which Pi Slicer doesn't have under that name"}.</div>` : ""}
+      <div class="mats"></div>${again && (was.process || was.filament) ? `<div class="dim" style="margin-top:10px">Last time it was sliced with ${[was.filament, was.process].filter(Boolean).map((x) => `<b>${esc(x)}</b>`).join(" and ")}${was.nozzle ? `, at <b>${was.nozzle}°C</b>` : ""}${have("filament") && have("process") ? "" : ", which Pi Slicer doesn't have under that name"}.</div>` : ""}
       <div class="btns"><button class="b small add">Add a profile</button></div><div class="news"></div></div>
     <div class="card"><h2 class="plates"></h2><label class="tick"><input type="checkbox" class="few" checked><span>Use as few plates as possible</span></label>
       <div class="dim" style="margin-top:4px">A part may be turned on the plate to fit, but it always lies on the side it was made to lie on. Untick a part in the list to give it a plate of its own.</div><div class="beds"></div></div>
@@ -55,13 +55,25 @@ async function openBatch(p, folder, box, again = null) {
   const fresh = new Set(p.stages.flatMap((s) => s.items).filter((f) => !f.printed).map((f) => f.id)), waiting = new Set(p.models.filter((m) => m.on.some((f) => fresh.has(f))).map((m) => m.id));
   let laid = {}, now = [];                                                        // the beds as they are drawn, which is what gets sliced
   const on = (r) => r.firstElementChild.checked, get = (r, k) => $(`[data-k=${k}]`, r).value;
-  const machine = () => all.machine.find((m) => m.name === $(".machine", el).value), picked = again ? { [`${begin} ${f0.material}`]: { filament: was.filament, process: was.process } } : {};
+  const machine = () => all.machine.find((m) => m.name === $(".machine", el).value), picked = again ? { [`${begin} ${f0.material}`]: { filament: was.filament, process: was.process, nozzle: have("filament") ? was.picked : null } } : {}, heats = {};
 
   // The guide's layer height is only shown: the height belongs to the print profile, with its speeds.
   const layers = (k, q) => {
     const said = [...new Set(rows.filter((r) => on(r) && get(r, "material") === k).map((r) => ((r.file.guide || {}).values || {}).layer_height).filter(Boolean))];
     return q && +q.layer_height && said.some((h) => Math.abs(h - q.layer_height) > .001) ? `<div class="note">The guide says ${said.join(" and ")} mm layers, and this print profile makes ${+q.layer_height} mm ones.</div>` : "";
   };
+
+  // The nozzle temperature for one material. Empty leaves it to the filament profile, and the grey number is what that
+  // one prints at. Pi Slicer only changes it for these plates: the profile keeps its own.
+  const HEAT = [150, 350], heatBad = (x) => x.validity.badInput || (x.value !== "" && !(+x.value >= HEAT[0] && +x.value <= HEAT[1]));
+  function heat() {
+    el.querySelectorAll(".mat").forEach(async (x) => {
+      const q = new URLSearchParams({ machine: machine().name, filament: $("[data-kind=filament]", x).value }).toString(), box = $("[data-kind=nozzle]", x);
+      if (!$("[data-kind=filament]", x).value) { box.placeholder = "profile"; return; }
+      heats[q] = heats[q] || api(`/api/slicer/temperature?${q}`).then((r) => r.nozzle, () => null);       // no answer: the box still works
+      box.placeholder = await heats[q] || "profile";
+    });
+  }
 
   // The profiles for one material: only ones that are made of it and suit the printer, so ASA can't end up on PETG.
   function materials() {
@@ -71,8 +83,10 @@ async function openBatch(p, folder, box, again = null) {
       const one = (list, want) => list.find((x) => x.name === want) || (list.length === 1 ? list[0] : null);
       const f = one(fil, was.filament || all.defaults.filament), q = one(pro, was.process || (all.defaults.process_by_material || {})[k] || all.defaults.process);
       const pick = (list, got, kind, none) => `<select data-kind="${kind}">${got ? "" : `<option value="">${list.length ? "Pick one" : none}</option>`}${list.map((x) => option(x.name, x.label, got && x.name === got.name)).join("")}</select>`;
-      return `<div class="mat" data-m="${esc(k)}"><div class="tag">${esc(k)}, ${rows.filter((r) => on(r) && get(r, "material") === k).length} files</div><div class="two"><label>Filament profile${pick(fil, f, "filament", `No ${esc(k)} profile for this printer`)}</label><label>Print profile${pick(pro, q, "process", "No print profile for this printer")}</label></div>${layers(k, q)}</div>`;
+      return `<div class="mat" data-m="${esc(k)}"><div class="tag">${esc(k)}, ${rows.filter((r) => on(r) && get(r, "material") === k).length} files</div><div class="two"><label>Filament profile${pick(fil, f, "filament", `No ${esc(k)} profile for this printer`)}</label><label>Print profile${pick(pro, q, "process", "No print profile for this printer")}</label>
+        <label>Nozzle temperature, °C<input type="number" inputmode="numeric" data-kind="nozzle" min="${HEAT[0]}" max="${HEAT[1]}" value="${was.nozzle || ""}" placeholder="profile"></label></div>${layers(k, q)}</div>`;
     }).join("");
+    heat();
   }
   const pieces = (r, k) => Math.min(50, Math.max(0, Math.round(+get(r, k)) || 0));
   // Lay the ticked files out on beds (layout.js) and draw them, as seen from above with the front at the bottom.
@@ -118,6 +132,7 @@ async function openBatch(p, folder, box, again = null) {
     for (const h of [".takes", ".leaves"]) $(h, el).append(...rows.filter((r) => r.parentElement === $(h, el)));      // back in the guide's order
     $(".out", el).hidden = n === rows.length;
     el.querySelectorAll(".mat select").forEach((x) => { if (!x.value) open.add(`${x.closest(".mat").dataset.m}'s ${x.dataset.kind === "process" ? "print" : "filament"} profile`); });
+    el.querySelectorAll("[data-kind=nozzle]").forEach((x) => { if (heatBad(x)) open.add(`a nozzle temperature from ${HEAT[0]} to ${HEAT[1]}°C for ${x.closest(".mat").dataset.m}`); });
     const plates = lay(), few = $(".few", el), shares = rows.filter(on).map((r) => $(".share", r).checked);
     few.checked = shares.every(Boolean); few.indeterminate = !few.checked && shares.some(Boolean);
     const twice = again ? 0 : rows.filter((r) => on(r) && waiting.has(r.file.id)).length;
@@ -134,7 +149,8 @@ async function openBatch(p, folder, box, again = null) {
     if (e.target.matches(".few")) for (const r of rows) $(".share", r).checked = e.target.checked;
     const label = e.target.closest(".gap"); if (label) label.classList.remove("gap");      // you've decided it now
     const m = e.target.closest(".mat");
-    if (m) { const k = `${machine().name} ${m.dataset.m}`; picked[k] = { ...picked[k], [e.target.dataset.kind]: e.target.value }; }
+    if (m) { const k = `${machine().name} ${m.dataset.m}`; picked[k] = { ...picked[k], [e.target.dataset.kind]: e.target.value };
+      if (e.target.dataset.kind === "filament") { picked[k].nozzle = $("[data-kind=nozzle]", m).value = ""; heat(); } }      // a temperature was meant for the profile it was typed next to
     else if (e.target.dataset.k === "material") for (const r of rows) { const s = $("[data-k=material]", r); if (on(r) && !s.value) s.value = e.target.value; }      // the first one you pick goes for all that have none yet
     if (!m && !["count", "mirrored", "walls", "infill_pct", "supports"].includes(e.target.dataset.k)) { check(); materials(); }                     // first what fits the bed, then how many of each material
     check();
@@ -161,7 +177,7 @@ async function openBatch(p, folder, box, again = null) {
     const row = Object.fromEntries(rows.map((r) => [r.file.id, r])), number = (v) => (v === "" ? null : +v);
     const plates = now.map((b) => {
       const m = [...el.querySelectorAll(".mat")].find((x) => x.dataset.m === b.group), ids = [...new Set(b.parts.map((q) => q.id))];
-      return { material: b.group, filament: $("[data-kind=filament]", m).value, process: $("[data-kind=process]", m).value, parts: ids.map((id) => ({
+      return { material: b.group, filament: $("[data-kind=filament]", m).value, process: $("[data-kind=process]", m).value, nozzle: number($("[data-kind=nozzle]", m).value), parts: ids.map((id) => ({
         id, at: b.parts.filter((q) => q.id === id).map((q) => ({ x: q.x, y: q.y, spin: q.spin, mirror: q.mirror })), walls: number(get(row[id], "walls")), infill_pct: number(get(row[id], "infill_pct")),
         supports: get(row[id], "supports") === "" ? null : get(row[id], "supports") === "1" })) };
     });

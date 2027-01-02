@@ -126,6 +126,7 @@ def look(pid: str, folder: str, only: set[str] | None = None) -> dict:
     return {"also": also, "folder": folder, "docs": [t for t, _ in texts if t in used], "sliced": bool(own), "files": out}
 
 
+NOZZLE = (150, 350)                              # °C, the range Pi Slicer takes for one job
 SETS = ("walls", "infill_pct", "supports")       # what a part can have of its own, next to the print profile
 
 
@@ -145,7 +146,9 @@ def again(pid: str, fid: str, only: set[str]) -> dict:
         if last:
             r["guide"] = g = g or {"values": {}, "from": {}, "lies": "", "note": "", "doc": "", "order": 0, "skip": ""}
             g["values"].update(last)
-    return {**b, "was": gcode.profiles(projects.there(pid, fid), f.get("tool") or 0), "printing": projects.printing(pid, fid)}
+    # was.nozzle is what the old file prints at. was.picked is only there when you chose that yourself: one that came
+    # from the filament profile stays with the profile, which you may have tuned since.
+    return {**b, "was": {**gcode.profiles(projects.there(pid, fid), f.get("tool") or 0), "picked": f.get("nozzle")}, "printing": projects.printing(pid, fid)}
 
 
 async def fetch(slicer, job_id: str, pid: str, place: tuple[str, ...] | None, instead: str | None = None, size: int = 0) -> tuple[str, dict]:
@@ -185,6 +188,14 @@ def _count(v, low: int, high: int, what: str):
         raise projects.ProjectError(f"{what} has to be a number")
 
 
+def _heat(v) -> int | None:
+    """The nozzle temperature for a plate, or None to leave it to the profile. A typing mistake is refused, never rounded."""
+    got = _count(v, 0, 999, "The nozzle temperature")
+    if got is not None and not NOZZLE[0] <= got <= NOZZLE[1]:
+        raise projects.ProjectError(f"The nozzle temperature has to be between {NOZZLE[0]} and {NOZZLE[1]}°C")
+    return got
+
+
 def _plate(models: dict, sent: dict) -> dict:
     """One plate as the page sent it, checked."""
     parts = []
@@ -200,7 +211,7 @@ def _plate(models: dict, sent: dict) -> dict:
         parts.append({"id": str(p["id"]), "name": gcode._model(m["name"]), "at": at, "settings": {k: v for k, v in own.items() if v is not None}})
     if not parts:
         raise ValueError
-    return {"parts": parts, "status": "waiting", **{k: str(sent.get(k) or "")[:200] for k in ("material", "filament", "process")}}
+    return {"parts": parts, "status": "waiting", "nozzle": _heat(sent.get("nozzle")), **{k: str(sent.get(k) or "")[:200] for k in ("material", "filament", "process")}}
 
 
 class Batches:
@@ -249,7 +260,8 @@ class Batches:
 
     async def begin(self, pid: str, body: dict) -> dict:
         """
-        body: {stage, machine, plates: [{material, filament, process, parts: [{id, at: [{x, y, spin, mirror}], walls, infill_pct, supports}]}]}
+        body: {stage, machine, plates: [{material, filament, process, nozzle, parts: [{id, at: [{x, y, spin, mirror}], walls, infill_pct, supports}]}]}
+        nozzle: °C for this plate, or null for the filament profile's own.
         again: the id of a plate that this one plate replaces when it's done. stage isn't needed then.
         """
         if self.busy(pid):
@@ -346,8 +358,11 @@ class Batches:
             p["status"] = "sending"
             files = [(projects.there(pid, x["id"], "models").stem + ".stl", projects.there(pid, x["id"], "models")) for x in p["parts"]]
             up = await slicer.take(p["title"], files, [{"at": x["at"], "settings": x["settings"]} for x in p["parts"]])
+            # Pi Slicer puts the temperature in this job's copy of the filament profile, so the profile itself never
+            # changes. The first layer keeps the profile's own difference: 240 with 245 on it becomes 250 with 255.
+            options = {"nozzle_temp": p["nozzle"]} if p.get("nozzle") else {}
             p["job"] = (await slicer.post("/api/slice", {"upload_id": up, "machine": b["machine"], "process": p["process"], "filament": p["filament"],
-                                                         "material": p["material"], "remember": False, "options": {}}))["job"]
+                                                         "material": p["material"], "remember": False, "options": options}))["job"]
             p["status"] = "slicing"
             self._save()
         while (job := await slicer.get(f"/api/jobs/{p['job']}"))["status"] in ("queued", "slicing"):
@@ -355,5 +370,5 @@ class Batches:
         if job["status"] != "done":
             raise AddonError(job.get("error") or "Pi Slicer couldn't slice it")
         fid, f = await fetch(slicer, p["job"], pid, None if p.get("again") else projects.split(f"{b['stage']}/{p['title']}.gcode"), p.get("again"), int(job.get("size") or 0))
-        projects.remember(pid, fid, {x["name"]: x["settings"] for x in p["parts"]})
+        projects.remember(pid, fid, {x["name"]: x["settings"] for x in p["parts"]}, p.get("nozzle"))
         p.update(status="done", fid=fid, seconds=f["seconds"], grams=f["grams"])

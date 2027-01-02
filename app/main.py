@@ -31,6 +31,7 @@ JSON API.
   POST /api/projects/{project}/batch       {stage, machine, plates}: slice plates the page laid out (batch.py)
   POST /api/projects/{project}/batch/stop, again, hide
   GET  /api/slicer/profiles                Pi Slicer's profiles. PUT ?name= adds one
+  GET  /api/slicer/temperature?machine=&filament=   the nozzle temperature of one of its filament profiles
   POST /api/projects/{project}/slice       {name, parts: [{id, as_is, mirrored}]}: hand STL files to Pi Slicer
   POST .../files/{file}/printed, .../delete   GET .../files/{file}/picture, .../gcode
   GET  .../bases/{file}/file, POST .../delete   a 3MF file; the same under models/ (STL) and docs/ (.md)
@@ -43,6 +44,7 @@ It is meant for a home network. There is no login, so don't put it on the intern
 import contextlib
 import pathlib
 import re
+import urllib.parse
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
@@ -53,7 +55,7 @@ from .addons import AddonError
 from .camera import BOUNDARY
 from .watcher import Watchers
 
-VERSION = "0.13.0"
+VERSION = "0.14.0"
 STATIC = pathlib.Path(__file__).parent / "static"
 watchers = Watchers()
 batches = batch.Batches(lambda: watchers.slicer)
@@ -402,6 +404,12 @@ def project_batch_change(pid: str, what: str):
 @app.get("/api/slicer/profiles")
 async def slicer_profiles():
     return {**await watchers.slicer.get("/api/profiles"), "picks": batches.picks}
+
+
+@app.get("/api/slicer/temperature")
+async def slicer_temperature(machine: str, filament: str):
+    """{nozzle}: what a filament profile prints at, for the batch screen to show in the empty box."""
+    return {"nozzle": (await watchers.slicer.get(f"/api/temperatures?{urllib.parse.urlencode({'machine': machine, 'filament': filament})}")).get("nozzle")}
 
 
 @app.put("/api/slicer/profiles")

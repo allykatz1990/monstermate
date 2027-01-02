@@ -829,10 +829,13 @@ def remote_name(pid: str, fid: str) -> str:
         return f["remote"]
 
 
-def remember(pid: str, fid: str, sets: dict) -> None:
-    """The settings a batch gave each part of this plate, {part: {walls, infill_pct, supports}}, for slicing it again."""
+def remember(pid: str, fid: str, sets: dict, nozzle: int | None) -> None:
+    """
+    For slicing it again: the settings a batch gave each part of this plate, {part: {walls, infill_pct, supports}},
+    and the nozzle temperature that was picked for it (None: it was left to the filament profile).
+    """
     with _lock:
-        file(pid, fid)["sets"] = sets
+        file(pid, fid).update(sets=sets, nozzle=nozzle)
         _save(pid)
 
 

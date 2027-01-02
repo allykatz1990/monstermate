@@ -8,7 +8,7 @@ from test_batch import KOBRA, box, ended, go
 from test_projects import items, look, new
 from test_share import sliced
 
-WAS = b"; printer_settings_id = My printer\r\n; print_settings_id = 0.20mm Standard\r\n; filament_settings_id = \"My PETG\";\"My ASA\"\r\n"
+WAS = b"; printer_settings_id = My printer\r\n; print_settings_id = 0.20mm Standard\r\n; filament_settings_id = \"My PETG\";\"My ASA\"\r\n; nozzle_temperature = 240,260\r\n"
 
 
 @pytest.fixture
@@ -56,7 +56,7 @@ def test_a_plate_is_sliced_again_in_its_place(boat):
     other = items(boat, boat.pid)["Batch 1"][0]
     asked = {"plate": fid, "parts": ",".join(boat.ids.values())}
     b = boat.app.get(f"/api/projects/{boat.pid}/batch", params=asked).raise_for_status().json()
-    assert sorted(f["name"] for f in b["files"]) == ["lid", "stern"] and b["was"] == {"machine": "My printer", "process": "0.20mm Standard", "filament": "My PETG"} and not b["printing"]
+    assert sorted(f["name"] for f in b["files"]) == ["lid", "stern"] and b["was"] == {"machine": "My printer", "process": "0.20mm Standard", "filament": "My PETG", "nozzle": 240, "picked": None} and not b["printing"]
     before = text(boat, fid)
     put(boat, "guide.md", b"| Part | Walls | Infill |\n|---|---|---|\n| stern | 9 | 80% |\n")
     own = lambda: {k for f in boat.app.get(f"/api/projects/{boat.pid}/batch", params=asked).json()["files"] for k in (f["guide"] or {"values": {}})["values"]}
@@ -64,7 +64,9 @@ def test_a_plate_is_sliced_again_in_its_place(boat):
     put(boat, "Batch 1/guide.md", b"| Part | Walls | Infill |\n|---|---|---|\n| stern | 9 | 80% |\n")
     assert own() >= {"walls", "infill_pct"}                              # the guide of its own batch counts
     boat.add.post("/fake/set", json={"fails": "stern"})                  # it fails: nothing is lost
-    go(boat, order(boat)).raise_for_status()
+    hot = order(boat)
+    hot["plates"][0]["nozzle"] = 250
+    go(boat, hot).raise_for_status()
     got = ended(boat)
     assert got["again"] and got["plates"][0]["status"] == "failed" and got["plates"][0]["title"] == "The stern" and text(boat, fid) == before
     boat.add.post("/fake/set", json={"fails": "", "slices": 15})
@@ -72,6 +74,8 @@ def test_a_plate_is_sliced_again_in_its_place(boat):
     wait_for(lambda: look(boat, boat.pid)["batch"]["plates"][0]["status"] == "slicing", what="the slicing")
     assert text(boat, fid) == before                                     # and while it slices the old one is still there
     assert ended(boat)["plates"][0]["status"] == "done"
+    assert [s["options"] for s in boat.add.get("/fake/sliced").json()] == [{"nozzle_temp": 250}] * 2       # also when it's tried again
+    assert boat.app.get(f"/api/projects/{boat.pid}/batch", params=asked).json()["was"]["picked"] == 250
     sets = lambda: {f["name"]: {k: v for k, v in f["guide"]["values"].items() if k in ("walls", "infill_pct", "supports")} for f in boat.app.get(f"/api/projects/{boat.pid}/batch", params=asked).json()["files"]}
     assert sets() == {"stern": {"walls": 6}, "lid": {"supports": True}}      # like last time, whatever the project's guide says
     now = items(boat, boat.pid)["Batch 1"]

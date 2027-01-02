@@ -203,6 +203,8 @@ def test_a_batch_is_sliced_plate_by_plate(lamp):
     assert [(x["name"], x["count"], x["stls"]) for x in got["Plate 2 foot, try_me"]["parts"]] == [("foot", 2, [lamp.ids["foot"]]), ("try_me", 1, [lamp.ids["try_me"]])]
     sent = lamp.add.get("/fake/sliced").json()
     assert [s["filament"] for s in sent] == ["My ASA", "My ASA", "My PETG"] and all(not s["while"] and s["remember"] is False and s["machine"] == KOBRA for s in sent)
+    assert all(s["options"] == {} for s in sent)                                              # no temperature picked: it's the profile's
+    assert lamp.app.get("/api/slicer/temperature", params={"machine": KOBRA, "filament": "My PETG"}).json() == {"nozzle": 240}
     assert sent[1]["plate"]["parts"][0] == {"at": [{"x": 10, "y": 10, "spin": 90}, {"x": 60, "y": 10, "spin": 90}], "settings": {"walls": 6, "supports": False}}
     assert [a.get("mirror", False) for a in sent[2]["plate"]["parts"][0]["at"]] == [False, False, True]
     assert not lamp.add.get("/fake/sent").json()["sent"]                                      # nothing went to a printer
@@ -251,12 +253,13 @@ def test_it_waits_for_pi_slicer(lamp):
 
 def test_batches_that_are_refused(lamp):
     ok = ("ASA", {"foot": 1})
-    swapped, gone, far, text = (order(lamp, ok) for _ in range(4))
+    swapped, gone, far, text, hot = (order(lamp, ok) for _ in range(5))
     swapped["plates"][0]["filament"] = "My PETG"
     gone["plates"][0]["parts"][0]["id"] = "nope"
     far["plates"][0]["parts"][0]["at"][0]["x"] = -4
     text["plates"][0]["parts"][0]["walls"] = "many"
-    for body, words in ((swapped, "made of ASA"), (gone, "isn't in the project"), (far, "can't be read"), (text, "Walls has to be"), ({}, "can't be read"), (order(lamp), "1 to 200"),
+    hot["plates"][0]["nozzle"] = 2450
+    for body, words in ((hot, "between 150 and 350"), (swapped, "made of ASA"), (gone, "isn't in the project"), (far, "can't be read"), (text, "Walls has to be"), ({}, "can't be read"), (order(lamp), "1 to 200"),
                         (order(lamp, ok, machine="Other"), "doesn't have this printer")):
         r = go(lamp, body)
         assert r.status_code == 409 and words in r.json()["detail"], r.text
