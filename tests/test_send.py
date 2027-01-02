@@ -283,3 +283,10 @@ def test_the_air_in_the_storage_box(send_rig):
     ok, s = said(temperature=13, humidity=41, age=4 * 3600)                                     # the sensor went quiet, Home Assistant repeats it
     assert ok and s["old"] and s["unit"] == "C" and s["battery"] is None
     assert send_rig.app.post("/api/storage", json=[1]).json() == {"ok": False}
+    send_rig.stop("app")                                                                         # an update: the reading is still there, and as old as it was
+    send_rig.start_app()
+    assert send_rig.app.get("/api/state").json()["storage"] == s
+    send_rig.stop("app")
+    (send_rig.data / "storage.json").write_text('{"unit":')                                     # a broken file is no reading, and no trouble
+    send_rig.start_app()
+    assert send_rig.app.get("/api/state").json()["storage"] is None

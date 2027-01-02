@@ -5,13 +5,31 @@ Home Assistant (or anything else) sends the readings here, every few minutes. Mo
 never asks for them, so it needs no key to your home. README, "The air in your storage box",
 has the lines for Home Assistant.
 
-Only the last reading is kept, in memory: after a restart the next one is minutes away.
+Only the last reading is kept. It's also in a small file, so it's still there after an update
+or a restart. Without that the page showed nothing until Home Assistant's next report, up to
+five minutes later, which looked like the sensor was gone.
 """
+import json
 import math
 import time
 
+from . import config
+
 OLD = 3 * 3600                   # a reading from before this is shown as old
-_last: dict | None = None
+KEPT = config.DATA_DIR / "storage.json"
+
+
+def _kept() -> dict | None:
+    """The reading from before the restart. A missing or broken file is no reading, never an error."""
+    try:
+        r = json.loads(KEPT.read_text())
+        return {"unit": "F" if r["unit"] == "F" else "C", "at": float(r["at"]),
+                **{k: None if r[k] is None else float(r[k]) for k in ("temperature", "humidity", "battery")}}
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+_last: dict | None = _kept()     # the newest reading
 
 
 def _number(value, low: float, high: float):
@@ -36,6 +54,12 @@ def take(body: dict) -> bool:
         return False
     _last = {"temperature": temp, "unit": "F" if "F" in str(body.get("unit") or "C").upper() else "C", "humidity": damp,
              "battery": _number(body.get("battery"), 0, 100), "at": time.time() - (_number(body.get("age"), 0, 10 ** 9) or 0)}
+    try:                                       # written aside and swapped in: a power cut can't leave half a file
+        tmp = KEPT.with_suffix(".tmp")
+        tmp.write_text(json.dumps(_last))
+        tmp.replace(KEPT)
+    except OSError:
+        pass                                   # a full disk: the page still has the reading from memory
     return True
 
 
