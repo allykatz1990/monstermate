@@ -81,10 +81,10 @@ def _shape(path: str, _changed: float) -> tuple | None:
     return size, tuple(out)
 
 
-def look(pid: str, folder: str) -> dict:
-    """The STL files of one batch, in the order of the guide, each with what was read for it."""
+def look(pid: str, folder: str, only: set[str] | None = None) -> dict:
+    """The STL files of one batch, in the order of the guide, each with what was read for it. only: just these files, for one plate."""
     d = projects.detail(pid)
-    files = [m for m in d["models"] if folder in m["batches"]]
+    files = [m for m in d["models"] if (folder in m["batches"] if only is None else m["id"] in only)]
     stem = {m["id"]: gcode._model(m["name"]) for m in files}
     # The guide next to the files knows best, then the ones for the whole project.
     docs = [x for x in d["docs"] if x["folder"] == folder] + [x for x in d["docs"] if not x["folder"] and folder]
@@ -124,6 +124,53 @@ def look(pid: str, folder: str) -> dict:
     also = [word for word, find in (("mirrored parts", r"\bmirror"), ("brims", r"\bbrim"), ("fuzzy skin", r"\bfuzzy skin"), ("ironing", r"\bironing"))
             if any(re.search(find, t, re.I) for _, t in texts) or (unsure and word == "mirrored parts")]
     return {"also": also, "folder": folder, "docs": [t for t, _ in texts if t in used], "sliced": bool(own), "files": out}
+
+
+SETS = ("walls", "infill_pct", "supports")       # what a part can have of its own, next to the print profile
+
+
+def again(pid: str, fid: str, only: set[str]) -> dict:
+    """What the batch screen shows to slice one plate again: its parts, and the profiles it was made with."""
+    f = projects.file(pid, fid)
+    b = look(pid, f["stage"], only)
+    # Again means: like last time. A plate that a batch made here remembers its parts' own settings. One from before
+    # that, or from a slicer on your computer, has its print profile and the guide of its own folder. A guide for the
+    # whole project only tells the slicing of a first time: it must not quietly change the infill of a part you print again.
+    own = {x["name"] for x in projects.detail(pid)["docs"] if x["folder"] and x["folder"] == f["stage"]}
+    for r in b["files"]:
+        g, last = r["guide"], (f.get("sets") or {}).get(r["name"])
+        if g and (last is not None or g["doc"] not in own):
+            g["values"] = {k: v for k, v in g["values"].items() if k not in SETS}
+            g["note"] = ""
+        if last:
+            r["guide"] = g = g or {"values": {}, "from": {}, "lies": "", "note": "", "doc": "", "order": 0, "skip": ""}
+            g["values"].update(last)
+    return {**b, "was": gcode.profiles(projects.there(pid, fid), f.get("tool") or 0), "printing": projects.printing(pid, fid)}
+
+
+async def fetch(slicer, job_id: str, pid: str, place: tuple[str, ...] | None, instead: str | None = None, size: int = 0) -> tuple[str, dict]:
+    """
+    Put a finished file of Pi Slicer in a project. place: its folders and name. instead: the plate
+    it replaces, which keeps its name and its place. That one stays as it is until the new file is
+    here whole, so nothing is lost when the slicing or the copying fails. Answers (id, entry).
+    """
+    def where():
+        if instead is None:
+            return place
+        if projects.printing(pid, instead):
+            raise projects.ProjectError("This plate is printing right now. Do this again when it's done.")
+        old = projects.file(pid, instead)
+        return (*(x for x in old["stage"].split("/") if x), old["name"])
+    projects.room_for(size)
+    new = projects.Incoming(where()[-1])
+    try:
+        await slicer.download(job_id, new)
+        parts = where()                          # once more: you may have renamed, printed or deleted it meanwhile
+        await asyncio.to_thread(new.keep, pid, parts)
+    except BaseException:
+        new.drop()
+        raise
+    return projects._at(pid, "/".join(parts[:-1]), parts[-1])
 
 
 # --- doing it ---------------------------------------------------------------------------------
@@ -194,7 +241,7 @@ class Batches:
     def show(self, pid: str) -> dict | None:
         """For the project's page."""
         b = self.all.get(pid)
-        return b and {"stage": b["stage"], "trouble": b.get("trouble"), "busy": self.busy(pid), "plates": [
+        return b and {"stage": b["stage"], "again": bool(b.get("again")), "trouble": b.get("trouble"), "busy": self.busy(pid), "plates": [
             {"title": p["title"], "parts": sum(len(x["at"]) for x in p["parts"]), **{k: p.get(k) for k in ("status", "error", "fid", "seconds", "grams")}} for p in b["plates"]]}
 
     def busy(self, pid: str) -> bool:
@@ -203,6 +250,7 @@ class Batches:
     async def begin(self, pid: str, body: dict) -> dict:
         """
         body: {stage, machine, plates: [{material, filament, process, parts: [{id, at: [{x, y, spin, mirror}], walls, infill_pct, supports}]}]}
+        again: the id of a plate that this one plate replaces when it's done. stage isn't needed then.
         """
         if self.busy(pid):
             raise projects.ProjectError("This project still has a batch on its way")
@@ -214,6 +262,13 @@ class Batches:
             raise projects.ProjectError("This batch can't be read. Open the page again.")
         if not 0 < len(plates) <= 200:
             raise projects.ProjectError("A batch has 1 to 200 plates")
+        old = str(body["again"]) if body.get("again") else None
+        if old:
+            stage = projects.file(pid, old)["stage"]
+            if len(plates) != 1:
+                raise projects.ProjectError("These parts don't fit on one plate, so they can't replace one")
+            if projects.printing(pid, old):
+                raise projects.ProjectError("This plate is printing right now. Slice it again when it's done.")
         known = await self.slicer().get("/api/profiles")
         printer = next((m for m in known.get("machine") or [] if m["name"] == machine), None)
         if not printer:
@@ -227,10 +282,11 @@ class Batches:
         digits = len(str(len(plates)))
         for i, p in enumerate(plates):
             names = [x["name"] for x in p["parts"]]
-            p["title"] = f"Plate {i + 1:0{digits}} {', '.join(names[:3])}{f' and {len(names) - 3} more' if len(names) > 3 else ''}"[:120]
+            p["title"] = projects.shown(projects.file(pid, old)) if old else f"Plate {i + 1:0{digits}} {', '.join(names[:3])}{f' and {len(names) - 3} more' if len(names) > 3 else ''}"[:120]
+            p["again"] = old
             self.picks.setdefault(machine, {})[p["material"]] = {"filament": p["filament"], "process": p["process"]}
         self.picks["last"] = machine
-        self.all[pid] = {"stage": stage or f"Batch {datetime.date.today():%b} {datetime.date.today().day}", "machine": machine, "plates": plates}
+        self.all[pid] = {"stage": stage if stage or old else f"Batch {datetime.date.today():%b} {datetime.date.today().day}", "machine": machine, "plates": plates, "again": bool(old)}
         self._save()
         self._go.set()
         return self.show(pid)
@@ -298,14 +354,6 @@ class Batches:
             await asyncio.sleep(TICK_S)
         if job["status"] != "done":
             raise AddonError(job.get("error") or "Pi Slicer couldn't slice it")
-        projects.room_for(int(job.get("size") or 0))
-        parts = projects.split(f"{b['stage']}/{p['title']}.gcode")
-        new = projects.Incoming(parts[-1])
-        try:
-            await slicer.download(p["job"], new)
-            await asyncio.to_thread(new.keep, pid, parts)
-        except BaseException:
-            new.drop()
-            raise
-        fid, f = projects._at(pid, "/".join(parts[:-1]), parts[-1])
+        fid, f = await fetch(slicer, p["job"], pid, None if p.get("again") else projects.split(f"{b['stage']}/{p['title']}.gcode"), p.get("again"), int(job.get("size") or 0))
+        projects.remember(pid, fid, {x["name"]: x["settings"] for x in p["parts"]})
         p.update(status="done", fid=fid, seconds=f["seconds"], grams=f["grams"])

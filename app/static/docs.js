@@ -106,7 +106,7 @@ const remembered = (key, value) => { try { if (value === undefined) return local
 function drawOverview(box, p, post) {
   const note = document.createElement("div"); note.className = "card"; note.innerHTML = "<h2>Notes</h2>"; note.append(noteBox(p.id, null, p.note, redraw)); box.append(note);
   const el = document.createElement("div"); el.className = "card guides";
-  el.innerHTML = `<h2>Guides</h2>${p.docs.length ? `<label>Show<select class="doc"></select></label><div class="text"></div>`
+  el.innerHTML = `<h2>Guides</h2>${p.docs.length ? `<label>Show<select class="doc"></select></label><div class="dim when" style="margin-top:6px"></div><div class="text"></div>`
     : `<div class="dim" style="margin-top:8px">Add your .md files, like build instructions, build notes or the notes for one plate. Then pick here which one to read.</div>`}
     <div class="btns"><button class="b ${p.docs.length ? "small" : "main"} addmd">Add .md files</button>${p.docs.length ? `<a class="b small link save" download>Download</a><button class="b small link del">Delete</button>` : ""}</div>`;
   box.append(el);
@@ -116,7 +116,7 @@ function drawOverview(box, p, post) {
   pick.innerHTML = folders.map((f) => { const o = p.docs.filter((d) => d.folder === f).map((d) => `<option value="${d.id}">${esc(d.title)}</option>`).join(""); return f ? `<optgroup label="${esc(f)}">${o}</optgroup>` : o; }).join("");
   const first = p.docs.find((d) => d.id === remembered(key)) || p.docs.find((d) => /^(read ?me|overview|index)$/i.test(d.title)) || p.docs.find((d) => /instruction/i.test(d.title)) || p.docs[0];
   const read = async (d, top) => {
-    pick.value = d.id; remembered(key, d.id);
+    pick.value = d.id; remembered(key, d.id); $(".when", el).textContent = dated(d).replace(/^./, (c) => c.toUpperCase());
     const at = `/api/projects/${p.id}/docs/${d.id}/file`, out = $(".text", el), version = `${d.id}:${d.version}`;
     $(".save", el).href = `${at}?download=1`;
     $(".del", el).onclick = () => { if (confirm(`Delete "${d.title}" from the Pi? The file on your computer stays.`)) post(`docs/${d.id}/delete`); };
@@ -170,7 +170,7 @@ function drawBases(box, p, post) {
     const card = document.createElement("div"); card.className = "card"; card.innerHTML = folder ? `<h2>${esc(folder)}</h2>` : "";
     for (const b of p.bases.filter((x) => x.folder === folder)) {
       const line = document.createElement("div"); line.className = "line plain";
-      line.innerHTML = `<div><div class="file" title="${esc(b.name)}">${esc(b.title)}</div><div class="dim">${big(b.size)}${b.for.length ? `, for ${b.for.map((f) => esc(plates.get(f))).join("; ")}` : ""}</div></div>
+      line.innerHTML = `<div><div class="file" title="${esc(b.name)}">${esc(b.title)}</div><div class="dim">${big(b.size)}, ${dated(b)}${b.for.length ? `, for ${b.for.map((f) => esc(plates.get(f))).join("; ")}` : ""}</div></div>
         <div class="btns"><a class="b small" href="/api/projects/${p.id}/bases/${b.id}/file" download>Download</a><button class="b small link">Delete</button></div>`;
       $("button", line).onclick = () => { if (confirm(`Delete ${b.name} from the Pi? The file on your computer stays.`)) post(`bases/${b.id}/delete`); };
       card.append(line);

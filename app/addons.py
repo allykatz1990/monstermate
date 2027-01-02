@@ -11,6 +11,7 @@ tie each ACE slot to a Spoolman spool number, which the printer reports.
 """
 import contextlib
 import json
+import os
 import re
 import time
 
@@ -33,7 +34,10 @@ class PiSlicer:
     def __init__(self, url: str, password: str = ""):
         self.url, self.password = url, password
         # A send can take a while: the printer downloads the whole file first.
-        self.http = httpx.AsyncClient(base_url=url or "http://unset", timeout=httpx.Timeout(20, read=150), trust_env=False)
+        # On one machine, Pi Slicer learns from this where MonsterMate is, and its page can link here (0.6.0).
+        here = httpx.URL(url or "http://unset").host in ("localhost", "127.0.0.1", "::1")
+        self.http = httpx.AsyncClient(base_url=url or "http://unset", timeout=httpx.Timeout(20, read=150), trust_env=False,
+                                      headers={"X-MonsterMate-Port": os.getenv("PORT", "8095")} if here else None)
         self._materials = (0.0, {})
 
     async def close(self):

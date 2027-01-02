@@ -109,3 +109,7 @@ input[type=checkbox]:checked { background:var(--go); border-color:var(--go); } i
 @media (max-width:820px) { .bl { grid-template-columns:auto minmax(0,1fr); } .sets { grid-column:1/-1; grid-template-columns:repeat(3,minmax(0,1fr)); } .beds { grid-template-columns:repeat(2,minmax(0,1fr)); } }
 .sets .gap input, .sets .gap select { border:1px dashed var(--sun, #ffc93c); }
 .under { margin:4px 0 0 38px; }
+/* slicing one plate again: no sharing of plates to choose, and no folder */
+.again .tick, .again .tick + .dim, .again .to, .again .sets label:has(.share) { display:none; }
+@media (min-width:821px) { .again .sets { grid-template-columns:64px 64px 92px 70px 70px 92px; } }
+.said b { font-weight:600; }

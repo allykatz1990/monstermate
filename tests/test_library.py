@@ -121,7 +121,7 @@ def test_adding_them_to_the_project_you_have(send_rig):
     assert [x["skip"] for x in plan] == [True, True, False, False, False, False, False, True]
     for (_, data), x in zip(MIX.items(), plan):
         if not x["skip"]:
-            assert send_rig.app.put(f"/api/projects/{pid}/file", params={"path": x["path"]}, content=data).json() == {"added": True}
+            assert send_rig.app.put(f"/api/projects/{pid}/file", params={"path": x["path"]}, content=data).json() == {"added": True, "what": "new"}
     after = items(send_rig, pid)["batch one"][0]
     assert after.pop("bases") and before.pop("bases") == [] and after == before
     # a typo fixed in a guide keeps its size: it's sent again, and only then known to be new or not
@@ -173,7 +173,7 @@ def test_stl_files_find_their_plates(send_rig):
     pid = new(send_rig)
     add_zip(send_rig, pid, PAIR)
     for path in ("old/hull_3.stl", "parts/hull_3.stl", "parts/Lid 1.STL", "parts/seat.stl"):
-        assert send_rig.app.put(f"/api/projects/{pid}/file", params={"path": path}, content=STLS[path]).json() == {"added": True}
+        assert send_rig.app.put(f"/api/projects/{pid}/file", params={"path": path}, content=STLS[path]).json() == {"added": True, "what": "new"}
     p = look(send_rig, pid)
     by = {(m["folder"], m["title"]): m for m in p["models"]}
     one, two = (s["items"][0] for s in p["stages"])

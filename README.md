@@ -103,7 +103,7 @@ An `.stl` in a zip or folder goes to the project's **STL files**. There you can 
 - **Sorted by batch.** An STL in a folder belongs to that folder's batch. One without a folder belongs to the batch of the plates it is on, or to several if it's on plates of several. What is on no plate stands at the end.
 - **A new zip is a batch of its own.** Add `Shore station.zip` to a project that has files already, and its loose files become the batch "Shore station", guide included. There's one exception: when most of them are there already, they are taken for a newer version and replace the old ones.
 - **Each one finds its plates by its name.** The slicer writes the name of every part into the G-code, so `hull_3.stl` belongs to each plate that has a `hull_3` on it. An STL that's on no plate is kept and says so, and the page lists the parts that have no STL yet.
-- **Slice** on a plate lists its parts, each with its STL and how many. **Open in Pi Slicer** then opens Pi Slicer in a new tab with all of them on one plate, where you pick the filament and settings and slice. Several parts or a mirrored one need Pi Slicer 0.4.0 or newer.
+- **Slice** on a plate slices that plate again without leaving the page. First it lists the parts, each with its STL and how many. Then you check the settings on the same screen a batch uses, starting with the profiles of last time. The new file takes the plate's place when it's done, with its name kept. Until then the old one stays, so a slice that fails costs nothing. It needs Pi Slicer 0.5.0 or newer. **Open these parts in Pi Slicer** is still there when you'd rather work in Pi Slicer itself.
 - **Mirrored parts** have the same name in the G-code as the normal ones. So your browser compares the shape that was printed with the STL, from above and from below, and sets how many were mirrored. With two STLs of one name, it takes the one that fits the plate.
 - **Where that can go wrong:** an STL that was renamed doesn't find its plate, so pick it from the list. One that was changed since, or that was scaled or laid on another side in the slicer, doesn't match the print, and the page says so. A difference that's only inside the part can't be seen. Names need *Label objects* or *Exclude objects* to be on in the slicer, as Orca-family slicers have it.
 
@@ -131,6 +131,7 @@ A `.3mf` in a zip or folder isn't a plate, so it goes to the project's **3MF fil
 
 ### Guides and notes
 
+- **When a file came in:** every file says when it was uploaded, or when it replaced an older one with the same name. Right after an upload, the page lists what was replaced, what is new and what is exactly the same as before. Files from before 0.13.0 just say uploaded.
 - **Guides:** add `.md` files, and read them under **Overview**, with a menu to pick one. Headings, tables, check lists, code, GitHub's `[!WARNING]` boxes and links between the files all work. Adding a file with the same name again replaces it.
 - **Notes:** every project and every stage has room for a note of your own. Markdown works there too.
 - Pictures in a guide show when their address starts with `https://`. Picture files next to it aren't stored.
@@ -158,7 +159,7 @@ The **3D view** tab shows any plate of a project, and Pi Slicer's finished files
 
 ## Sending a file from Pi Slicer
 
-The **Pi Slicer** tab lists what Pi Slicer has sliced. **Send to a printer** asks the printer for its state, then shows what that printer can do.
+The **Pi Slicer** tab lists what Pi Slicer has sliced. **Put in a project** copies a file into a project, as a new plate or in the place of one you pick. Pi Slicer 0.6.0 has a link to this on every finished slice. On the same machine it finds MonsterMate by itself, otherwise enter MonsterMate's address in Pi Slicer's settings. **Send to a printer** asks the printer for its state, then shows what that printer can do.
 
 - **The printer Pi Slicer is set up for** gets the full screen: ACE slot, leveling, flow calibration and drying. MonsterMate asks Pi Slicer to do these.
 - **Any other printer** gets a plain upload and start. Fill in *Takes files sliced for* in its settings with a part of the slicer's printer name (like `MX Pro`). Files sliced for another printer are refused.

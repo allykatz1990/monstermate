@@ -88,6 +88,9 @@ function reel(colors, filled) {
 const spoolReel = (s) => reel(s.colors && s.colors.length ? s.colors : [s.color], s.filled);
 const grams = (s) => s.left_g === null ? "Not weighed" : `${s.left_g} g`;
 const about = (s) => [s.vendor, s.name].filter(Boolean).join(" ");
+// When a project file came in, in the time of whoever looks. "Replaced": it took the place of an older one with the same name.
+const dated = (f) => { const t = new Date(f.added), now = new Date();
+  return `${f.replaced ? "replaced" : "uploaded"} ${t.toDateString() === now.toDateString() ? "today" : t.toLocaleDateString([], { month: "short", day: "numeric", ...(t.getFullYear() === now.getFullYear() ? {} : { year: "numeric" }) })}, ${t.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`; };
 const clock = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 
 function aceInfo(a) {
@@ -212,6 +215,55 @@ async function drawPrinters() {
 
 // --- Files: Pi Slicer's finished files, and the send screen ----------------------------
 
+/**
+ * Puts one of Pi Slicer's finished files in a project: as a new plate, or in the place of one.
+ * Pi Slicer's own page opens this too, with a link that ends in #slicer=<the file's number>.
+ */
+async function intoProject(f, box) {
+  const { projects } = await api("/api/projects");
+  if (!projects.length) return toast("Make a project first, under Projects");
+  const last = remembered("mm-into"), first = projects.find((p) => p.id === last) || projects[0];
+  box.className = "s sendbox";
+  box.innerHTML = `<label>Project<select class="p">${projects.map((p) => `<option value="${p.id}" ${p === first ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select></label>
+    <label>Replaces<select class="old"></select></label><label class="in">Folder<input type="text" class="stage" maxlength="80" list="stages" autocomplete="off" placeholder="None"><datalist id="stages"></datalist></label><div class="w"></div>
+    <div class="btns"><button class="b main go">Put it in the project</button><button class="b no">Close</button></div>`;
+  let p = null;
+  const old = () => p.stages.flatMap((s) => s.items).find((x) => x.id === $(".old", box).value);
+  const check = () => {
+    const o = old(); $(".in", box).hidden = !!o; $(".go", box).textContent = o ? "Replace this plate" : "Put it in the project";
+    const warn = !o ? [] : [o.printed && "That plate is marked as printed. The new file starts without that mark."].filter(Boolean);
+    $(".w", box).innerHTML = warn.map((t) => `<div class="note">${esc(t)}</div>`).join("");
+  };
+  const pick = async () => {
+    $(".go", box).disabled = true; p = await api(`/api/projects/${$(".p", box).value}`);
+    $(".old", box).innerHTML = `<option value="">Nothing, it's a new plate</option>${p.stages.map((s) => `<optgroup label="${esc(s.name || "No folder")}">${s.items.map((x) => `<option value="${x.id}">${esc(x.title)}</option>`).join("")}</optgroup>`).join("")}`;
+    $("datalist", box).innerHTML = p.stages.filter((s) => s.name).map((s) => `<option value="${esc(s.name)}">`).join("");
+    $(".go", box).disabled = false; check();
+  };
+  $(".p", box).onchange = () => pick().catch((e) => toast(e.message)); $(".old", box).onchange = check;
+  $(".no", box).onclick = () => { box.className = "s"; box.innerHTML = ""; };
+  $(".go", box).onclick = async (e) => {
+    e.target.disabled = true; e.target.textContent = "Copying the file...";
+    try {
+      const o = old(), r = await api(`/api/files/${f.id}/project`, { project: p.id, plate: o ? o.id : null, stage: $(".stage", box).value });
+      remembered("mm-into", p.id);
+      box.innerHTML = `<div class="note go">${o ? "Replaced" : "Added"} ${esc(r.title)} in ${esc(p.name)}${r.stage ? `, ${esc(r.stage)}` : ""}.</div>${o && o.material && r.material && o.material !== r.material ? `<div class="note">The old one was sliced for ${esc(o.material)}, and this one is for ${esc(r.material)}.</div>` : ""}<div class="btns"><button class="b main see">Open the project</button><button class="b no">Close</button></div>`;
+      $(".see", box).onclick = () => { box.className = "s"; project = p.id; part = "plates"; show("projects"); };
+      $(".no", box).onclick = () => { box.className = "s"; box.innerHTML = ""; };
+    } catch (x) { toast(x.message); e.target.disabled = false; check(); }
+  };
+  await pick();
+}
+// The link from Pi Slicer's page: show that file, with the question which project it goes in.
+async function fromSlicer() {
+  const id = (location.hash.match(/^#slicer=([\w-]{1,64})$/) || [])[1]; if (!id) return;
+  history.replaceState(null, "", location.pathname);               // so a reload doesn't ask again
+  show("files"); await drawFiles();
+  const el = document.querySelector(`#files [data-id="${CSS.escape(id)}"]`); if (!el) return toast("Pi Slicer doesn't have this file anymore");
+  $(".into", el).click(); el.scrollIntoView({ block: "center" });
+}
+window.addEventListener("hashchange", () => fromSlicer().catch((e) => toast(e.message)));
+
 async function drawFiles() {
   const box = $("#files");
   if (box.querySelector(".sendbox")) return;         // don't redraw under someone's fingers
@@ -220,11 +272,12 @@ async function drawFiles() {
   box.dataset.now = now;
   box.innerHTML = list.length ? "" : `<div class="card">Nothing sliced yet. Files from Pi Slicer show up here.</div>`;
   for (const f of list) {
-    const el = document.createElement("div"); el.className = "card";
+    const el = document.createElement("div"); el.className = "card"; el.dataset.id = f.id;
     el.innerHTML = `${f.preview ? `<img class="pic" loading="lazy" alt="Picture of the plate" src="/api/files/${f.id}/preview.png">` : ""}
       <div class="file"><b>${esc(f.name)}</b></div>
       <div class="dim">${esc([f.time, f.grams && `${Math.round(f.grams)} g`, f.filament].filter(Boolean).join(", "))}</div>
-      <div class="dim">${esc(f.machine || "")}</div><div class="btns"><button class="b">Send to a printer</button></div><div class="s"></div>`;
+      <div class="dim">${esc(f.machine || "")}</div><div class="btns"><button class="b">Send to a printer</button><button class="b into">Put in a project</button></div><div class="s"></div>`;
+    $(".into", el).onclick = () => intoProject(f, $(".s", el)).catch((e) => toast(e.message));
     $("button", el).onclick = () => pickPrinter(f.id, $(".s", el)).catch((e) => toast(e.message));
     box.append(el);
   }
@@ -308,7 +361,7 @@ async function sendScreen(what, printer, box) {
 // --- Projects: files from this computer, in stages -------------------------------------------
 
 let project = null;                        // the one that is open, or null for the list
-const upload = { now: null };              // {text, share} while files are on their way from this browser
+const upload = { now: null, said: null };  // now: {text, share} while files are on their way from this browser. said: {pid, lines}, what became of the last ones
 const PARTS = [["plates", "Plates"], ["overview", "Overview"], ["bases", "3MF files"], ["models", "STL files"]];      // what an open project can show
 let part = remembered("mm-part") || "plates";
 const closed = new Set();                  // stages folded shut by hand
@@ -320,7 +373,7 @@ async function drawProjects() {
   const box = $("#projects");
   if (box.querySelector(".sendbox, input[type=text]:focus")) return;      // don't redraw under someone's fingers
   const data = project ? await api(`/api/projects/${project}`) : await api("/api/projects");
-  const now = JSON.stringify([project, part, data, upload.now && upload.now.text]);
+  const now = JSON.stringify([project, part, data, upload.now && upload.now.text, upload.said]);
   if (box.dataset.now === now && box.children.length) return;
   box.dataset.now = now;
   box.className = project ? "one" : "";
@@ -372,19 +425,24 @@ async function sendFiles(files, pid) {
   const sizes = files.map((f) => ({ path: f.webkitRelativePath || f.name, size: f.size }));
   const plan = await api(`/api/projects/${pid}/plan`, sizes);      // the Pi decides on stages and skips what it has
   const todo = files.map((f, i) => [f, plan[i]]).filter(([, p]) => !p.skip), total = todo.reduce((n, [f]) => n + f.size, 0) || 1;
-  if (!todo.length) return toast(plan.some((p) => p.path) ? "All of these are here already" : "There are no G-code, 3MF, STL or .md files in there");
-  let done = 0, added = 0;
+  const became = { new: [], replaced: [], same: files.filter((f, i) => plan[i].path && plan[i].skip).map((f) => f.name) };
+  if (!todo.length) { upload.said = became.same.length ? { pid, lines: said(became) } : null; return became.same.length ? null : toast("There are no G-code, 3MF, STL or .md files in there"); }
+  let done = 0;
   for (const [n, [f, p]] of todo.entries()) {
     const show = (b) => progress(`Sending file ${n + 1} of ${todo.length}: ${f.name}`, (done + b) / total);
     show(0);
-    added += (await put(`/api/projects/${pid}/file?path=${encodeURIComponent(p.path)}`, f, show)).added;
+    became[(await put(`/api/projects/${pid}/file?path=${encodeURIComponent(p.path)}`, f, show)).what].push(f.name);
     done += f.size;
+    upload.said = { pid, lines: said(became) };                        // also right when a later file fails
   }
-  toast(added ? `${added} file${added === 1 ? "" : "s"} added` : "All of these are here already");
 }
 
+// "Replaced: hull_1_stern.stl", so you don't have to look for it in the list.
+const said = (b) => [["replaced", "Replaced the old one"], ["new", "New here"], ["same", "Exactly the same as the one here"]].filter(([k]) => b[k].length)
+  .map(([k, text]) => `<b>${text}:</b> ${b[k].slice(0, 6).map(esc).join(", ")}${b[k].length > 6 ? ` and ${b[k].length - 6} more` : ""}`);
+
 async function sendZip(f) {
-  progress(`Sending ${f.name}`, 0);
+  upload.said = null; progress(`Sending ${f.name}`, 0);
   await put(`/api/projects/${project}/zip?name=${encodeURIComponent(f.name)}`, f, (b) => progress(b < f.size ? `Sending ${f.name}` : "Checking the zip", b / f.size));
 }
 
@@ -405,7 +463,8 @@ function drawProject(box, p) {
   const w = p.work, post = (path, body = {}) => api(`/api/projects/${p.id}/${path}`, body).then(redraw).catch((e) => toast(e.message));
   box.innerHTML = `<div class="card"><button class="b small back">All projects</button><div class="now">${orbit(p.files ? p.printed / p.files : 0, `${p.printed}`, `of ${p.files}`)}<div><h2>${esc(p.name)}</h2><div class="dim">${left(p)}</div></div></div>${upload.now ? `<div id="up" class="note go"></div>` : ""}
       ${w && !w.finished ? `<div class="note go">Unpacking ${w.done + 1} of ${w.total}: ${esc(w.name)}${bar(w.done / w.total)}<span class="dim">You can close this page.</span></div>` : ""}
-      ${w && w.finished && w.error ? `<div class="note bad">${esc(w.error)}</div>` : ""}<div class="add"></div>
+      ${w && w.finished && w.error ? `<div class="note bad">${esc(w.error)}</div>` : ""}${upload.said && upload.said.pid === p.id && !upload.now ? `<div class="note go said">${upload.said.lines.join("<br>")}</div>` : ""}
+      ${w && w.finished && !w.error && "replaced" in w ? `<div class="dim" style="margin-top:8px">The last zip: ${w.added} new, ${w.replaced} replaced, ${w.skipped} the same as here</div>` : ""}<div class="add"></div>
       <div class="parts">${PARTS.map(([k, name]) => `<button data-part="${k}" class="${k === part ? "on" : ""}">${name.replace(" files", "<i> files</i>")}${k !== "plates" && p[k === "overview" ? "docs" : k].length ? ` (${p[k === "overview" ? "docs" : k].length})` : ""}</button>`).join("")}</div></div>`;
   if (upload.now) progress(upload.now.text, upload.now.share);
   $(".back", box).onclick = () => { if (mayLeave()) { project = null; redraw(); } };
@@ -451,9 +510,9 @@ function fileLine(p, f, post) {
   const day = (t) => new Date(t).toLocaleDateString([], { month: "short", day: "numeric" });
   el.innerHTML = `<input type="checkbox" aria-label="Printed" ${f.printed ? "checked" : ""}>
     ${f.thumb ? `<img loading="lazy" alt="" src="/api/projects/${p.id}/files/${f.id}/picture?${f.size}">` : `<span class="none"></span>`}
-    <div><div class="file" title="${esc(f.name)}">${esc(f.title)}</div>${f.title !== f.slicer_title ? `<div class="dim file">${esc(f.slicer_title)}</div>` : ""}<div class="dim">${esc([f.seconds && time(f.seconds), f.grams && `${Math.round(f.grams)} g`, f.material].filter(Boolean).join(", "))}</div>
+    <div><div class="file" title="${esc(f.name)}">${esc(f.title)}</div>${f.title !== f.slicer_title ? `<div class="dim file">${esc(f.slicer_title)}</div>` : ""}<div class="dim">${esc([f.seconds && time(f.seconds), f.grams && `${Math.round(f.grams)} g`, f.material].filter(Boolean).join(", "))}</div><div class="dim">${esc(dated(f).replace(/^./, (c) => c.toUpperCase()))}</div>
       ${f.printed ? `<div class="dim">Printed ${day(f.printed.at)}</div>` : f.last ? `<div class="dim">The last try was ${f.last.result === "cancelled" ? "cancelled" : "a failed print"}, ${day(f.last.at)}</div>` : ""}</div>
-    <div class="btns"><button class="b small send">Send</button><button class="b small see">3D</button>${f.bases.map((b) => `<a class="b small" title="Download the slicer project of this plate" href="/api/projects/${p.id}/bases/${b}/file" download>3MF</a>`).join("")}${p.models.length && f.parts.length ? `<button class="b small slice" title="Slice the parts of this plate again in Pi Slicer">Slice</button>` : ""}<button class="b small link name">Rename</button><button class="b small link del">Delete</button></div><div class="s"></div>`;
+    <div class="btns"><button class="b small send">Send</button><button class="b small see">3D</button>${f.bases.map((b) => `<a class="b small" title="Download the slicer project of this plate" href="/api/projects/${p.id}/bases/${b}/file" download>3MF</a>`).join("")}${p.models.length && f.parts.length ? `<button class="b small slice" title="Slice the parts of this plate again">Slice</button>` : ""}<button class="b small link name">Rename</button><button class="b small link del">Delete</button></div><div class="s"></div>`;
   $("input", el).onchange = (e) => post(`files/${f.id}/printed`, { printed: e.target.checked });
   $(".send", el).onclick = () => pickPrinter(`file/${p.id}/${f.id}`, $(".s", el)).catch((e) => toast(e.message));
   $(".see", el).onclick = () => see3d(p.id, f.id);
@@ -570,3 +629,4 @@ function show(name) {
 document.querySelectorAll("nav button").forEach((b) => { b.onclick = () => show(b.dataset.tab); });
 setInterval(() => { if (!document.hidden && tab !== "settings") draw[tab]().catch(() => {}); }, 5000);
 show("printers");
+fromSlicer().catch((e) => toast(e.message));

@@ -53,7 +53,7 @@ from .addons import AddonError
 from .camera import BOUNDARY
 from .watcher import Watchers
 
-VERSION = "0.12.0"
+VERSION = "0.13.0"
 STATIC = pathlib.Path(__file__).parent / "static"
 watchers = Watchers()
 batches = batch.Batches(lambda: watchers.slicer)
@@ -197,6 +197,23 @@ async def job_gcode(job_id: str):
     return StreamingResponse(await watchers.slicer.pieces(_job_id(job_id)), media_type="application/octet-stream")
 
 
+@app.post("/api/files/{job_id}/project")
+async def job_to_project(job_id: str, request: Request):
+    """Put a finished file of Pi Slicer in a project: {project, plate} to replace that plate, or {project, stage} for a new one."""
+    body = await request.json()
+    pid, plate = str(body.get("project")), str(body["plate"]) if body.get("plate") else None
+    job = await watchers.slicer.get(f"/api/jobs/{_job_id(job_id)}")
+    if job.get("status") != "done":
+        raise HTTPException(409, "Pi Slicer isn't done with this file")
+    place = projects.split("/".join((str(body.get("stage") or "").replace("/", " ").replace("\\", " ").strip(". ")[:80], pathlib.PurePath(str(job.get("gcode") or "plate.gcode")).name)).lstrip("/"))
+    if not place:
+        raise HTTPException(409, "Only a G-code file can go in a project")
+    if not plate and projects._at(pid, "/".join(place[:-1]), place[-1])[0]:
+        raise HTTPException(409, f"{place[-1]} is in that folder already. Pick it under Replaces, or choose another folder.")
+    fid, f = await batch.fetch(watchers.slicer, job_id, pid, place, plate, int(job.get("size") or 0))
+    return {"id": fid, "title": projects.shown(f), "stage": f["stage"], "material": f["material"]}
+
+
 @app.get("/api/send/{printer_id}/{job_id}")
 async def send_options(printer_id: str, job_id: str):
     return await sender.options(_watch(printer_id), watchers.slicer, watchers.spoolman, _job_id(job_id))
@@ -244,7 +261,8 @@ async def project_plan(pid: str, request: Request):
 
 @app.put("/api/projects/{pid}/file")
 async def project_file(pid: str, path: str, request: Request):
-    return {"added": await projects.receive(request.stream(), pid, path, _size(request))}
+    what = await projects.receive(request.stream(), pid, path, _size(request))
+    return {"added": bool(what), "what": what or "same"}
 
 
 @app.put("/api/projects/{pid}/zip")
@@ -359,9 +377,12 @@ def project_share_zip(key: str, name: str):
 
 
 @app.get("/api/projects/{pid}/batch")
-def project_batch(pid: str, folder: str = ""):
-    """What the batch screen shows: the STL files of a folder, and what the guides say about each."""
-    return batch.look(pid, folder)
+def project_batch(pid: str, folder: str = "", plate: str = "", parts: str = ""):
+    """
+    What the batch screen shows: the STL files of a folder, and what the guides say about each.
+    With plate, to slice that one again: only the STL files in parts (ids with commas between).
+    """
+    return batch.again(pid, plate, set(parts.split(","))) if plate else batch.look(pid, folder)
 
 
 @app.post("/api/projects/{pid}/batch")

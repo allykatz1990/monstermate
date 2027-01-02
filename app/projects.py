@@ -244,10 +244,18 @@ def listing() -> list[dict]:
                 for pid, p in sorted(_all.items(), key=lambda x: natural(x[1]["name"]))]
 
 
+def _dated(f: dict) -> dict:
+    """
+    added: when this content came in. replaced: it took the place of an older file with this
+    name. Files from before 0.13.0 never wrote that down, so the page just calls them uploaded.
+    """
+    return {**{k: f[k] for k in ("name", "size", "added")}, "replaced": bool(f.get("replaced"))}
+
+
 def _bases(p: dict) -> list[dict]:
     """The 3MF files, each with the plates it was the source of ("for")."""
     titles = {fid: (title(f["name"]), f.get("label") or "") for fid, f in p["files"].items()}
-    out = [{"id": bid, "title": base_title(b["name"]), "folder": b["stage"], **{k: b[k] for k in ("name", "size", "added")},
+    out = [{"id": bid, "title": base_title(b["name"]), "folder": b["stage"], **_dated(b),
             "for": threemf.match(base_title(b["name"]), b["stage"], b.get("plates") or [], p["files"], titles)}
            for bid, b in p.get("bases", {}).items()]
     return sorted(out, key=lambda b: (natural(b["folder"]), natural(b["title"])))
@@ -277,7 +285,7 @@ def _models(p: dict) -> tuple[list[dict], dict[str, list]]:
         m, plain = mine[mid], threemf.plain(gcode._model(mine[mid]["name"]))
         return [m["stage"]] if m["stage"] else list(dict.fromkeys(p["files"][fid]["stage"] for fid in on[mid])) \
             or list(dict.fromkeys(x["stage"] for x in plan if any(threemf.plain(y["name"]) == plain for y in x["parts"]))) or [""]
-    out = [{"id": mid, "title": gcode._model(m["name"]), "folder": m["stage"], "batches": batches(mid), "on": on[mid], **{k: m[k] for k in ("name", "size", "added")}}
+    out = [{"id": mid, "title": gcode._model(m["name"]), "folder": m["stage"], "batches": batches(mid), "on": on[mid], **_dated(m)}
            for mid, m in mine.items()]
     return sorted(out, key=lambda m: (natural(m["folder"]), natural(m["title"]))), plates
 
@@ -290,7 +298,7 @@ def _batches(p: dict, models: list[dict]) -> list[str]:
 
 
 def _docs(p: dict) -> list[dict]:
-    out = [{"id": did, "title": doc_title(d["name"]), "folder": d["stage"], "version": d["md5"][:8], **{k: d[k] for k in ("name", "size", "added")}}
+    out = [{"id": did, "title": doc_title(d["name"]), "folder": d["stage"], "version": d["md5"][:8], **_dated(d)}
            for did, d in p.get("docs", {}).items()]
     return sorted(out, key=lambda d: (natural(d["folder"]), natural(d["title"])))
 
@@ -304,8 +312,8 @@ def detail(pid: str) -> dict:
             files = sorted(((fid, f) for fid, f in p["files"].items() if f["stage"] == s), key=lambda x: natural(shown(x[1])))
             stages.append({"name": s, "note": notes.get(s), **_totals(f for _, f in files),
                            "items": [{"id": fid, "title": shown(f), "slicer_title": title(f["name"]), "bases": [b["id"] for b in bases if fid in b["for"]],
-                            "parts": parts[fid], **{k: f.get(k) for k in (
-                               "name", "seconds", "grams", "material", "color", "printed", "last", "thumb", "size")}} for fid, f in files]})
+                            "parts": parts[fid], **_dated(f), **{k: f.get(k) for k in (
+                               "seconds", "grams", "material", "color", "printed", "last", "thumb")}} for fid, f in files]})
         return {"id": pid, "name": p["name"], "note": p.get("note"), **_totals(p["files"].values()), "stages": stages,
                 "bases": bases, "models": models, "batches": _batches(p, models), "docs": _docs(p), "plan": p.get("plan"), "work": work.get(pid)}
 
@@ -494,9 +502,10 @@ def plan(pid: str, sent: list[dict]) -> list[dict]:
         out = []
         for x, p in zip(sent, places(paths, get(pid))):
             old = _at(pid, "/".join(p[:-1]), p[-1])[1] if p else None
-            # The same size means the same file, except for text: fixing a typo often keeps the size.
+            # For big plates and 3MFs the same size means the same file. Not for a guide, where fixing a typo
+            # often keeps the size, and not for an STL: a part that was only reshaped has as many triangles as before.
             out.append({"path": "/".join(p) if p else None,
-                        "skip": not p or bool(old and old["size"] == int(x["size"]) and shelf(p[-1]) != "docs")})
+                        "skip": not p or bool(old and old["size"] == int(x["size"]) and shelf(p[-1]) in ("files", "bases"))})
     room_for(sum(int(x["size"]) for x, o in zip(sent, out) if not o["skip"]))
     return out
 
@@ -521,15 +530,15 @@ class Incoming:
         self.out.close()
         self.path.unlink(missing_ok=True)
 
-    def keep(self, pid: str, parts: tuple[str, ...]) -> bool:
-        """Move it into the project. False if exactly this file was there already."""
+    def keep(self, pid: str, parts: tuple[str, ...]) -> str:
+        """Move it into the project: "new", "replaced", or "" if exactly this file was there already."""
         self.out.close()
         stage, name, md5 = "/".join(parts[:-1]), parts[-1], self.md5.hexdigest()
         with _lock:
             fid, old = _at(pid, stage, name)
             if old and old["md5"] == md5:
                 self.drop()
-                return False
+                return ""
         if not self.plate:
             return self._keep_other(pid, stage, name, md5)
         info, picture = gcode.read(self.path, self.tools.seen)
@@ -538,7 +547,7 @@ class Incoming:
             get(pid)                              # it may have been deleted meanwhile
             fid = fid or secrets.token_hex(5)
             # A changed file under an old name was sliced again: it hasn't been printed yet.
-            f = {"stage": stage, "name": name, "size": self.size, "md5": md5, "added": _now(), "printed": None,
+            f = {"stage": stage, "name": name, "size": self.size, "md5": md5, "added": _now(), "replaced": bool(old), "printed": None,
                  "last": None, "remote": None, "thumb": bool(picture), "parts": on_plate, **info}
             if old and old.get("label"):         # sliced again: your name stays, one made from the parts is made anew
                 f["label"], f["label_by"] = old["label"], old["label_by"]
@@ -554,10 +563,9 @@ class Incoming:
                 (ROOT / pid / "thumbs" / fid).write_bytes(picture)
             _all[pid]["files"][fid] = f
             _save(pid)
-        return True
+        return "replaced" if old else "new"
 
-
-    def _keep_other(self, pid: str, stage: str, name: str, md5: str) -> bool:
+    def _keep_other(self, pid: str, stage: str, name: str, md5: str) -> str:
         """A 3MF, an STL or an .md file. A newer one under the same name takes the old one's place."""
         on = shelf(name)
         f = {"stage": stage, "name": name, "size": self.size, "md5": md5, "added": _now()}
@@ -567,17 +575,18 @@ class Incoming:
             raise ProjectError(f"{name} is over {MOST_DOC // 1_000_000} MB, too much to show as a page")
         with _lock:
             p = get(pid)
-            fid = _at(pid, stage, name)[0] or secrets.token_hex(5)
+            old = _at(pid, stage, name)[0]
+            fid, f["replaced"] = old or secrets.token_hex(5), bool(old)
             to = disk(pid, f, on)
             to.parent.mkdir(parents=True, exist_ok=True)
             self.path.replace(to)
             p.setdefault(on, {})[fid] = f
             _save(pid)
-        return True
+        return "replaced" if old else "new"
 
 
-async def receive(stream, pid: str, path: str, size: int) -> bool:
-    """One file, straight from the browser to the disk."""
+async def receive(stream, pid: str, path: str, size: int) -> str:
+    """One file, straight from the browser to the disk. Answers what became of it, like Incoming.keep."""
     parts = split(path)
     if not parts:
         raise ProjectError("Only G-code, 3MF, STL and .md files can be added")
@@ -616,7 +625,7 @@ async def receive_zip(stream, pid: str, size: int, name: str = "") -> None:
     except BaseException:
         path.unlink(missing_ok=True)
         raise
-    work[pid] = {"done": 0, "total": len(names), "name": "", "added": 0, "skipped": 0, "error": "", "finished": False}
+    work[pid] = {"done": 0, "total": len(names), "name": "", "added": 0, "replaced": 0, "skipped": 0, "error": "", "finished": False}
     task = asyncio.create_task(asyncio.to_thread(_unpack, path, pid, names))
     _tasks.add(task)                              # keeps the task alive; Python only holds tasks weakly
     task.add_done_callback(_tasks.discard)
@@ -725,7 +734,7 @@ def _unpack(path: pathlib.Path, pid: str, names: list) -> None:
                         while chunk := src.read(CHUNK):
                             inc.write(chunk)
                             time.sleep(0.001)     # leaves the camera and the time lapse their turn
-                    w["added" if inc.keep(pid, parts) else "skipped"] += 1
+                    w[{"new": "added", "replaced": "replaced", "": "skipped"}[inc.keep(pid, parts)]] += 1
                 except BaseException:
                     inc.drop()
                     raise
@@ -818,6 +827,18 @@ def remote_name(pid: str, fid: str) -> str:
             f["remote"] = name
             _save(pid)
         return f["remote"]
+
+
+def remember(pid: str, fid: str, sets: dict) -> None:
+    """The settings a batch gave each part of this plate, {part: {walls, infill_pct, supports}}, for slicing it again."""
+    with _lock:
+        file(pid, fid)["sets"] = sets
+        _save(pid)
+
+
+def printing(pid: str, fid: str) -> bool:
+    """Is a printer busy with this plate? Its check mark needs the entry as it is, so nothing may replace it until then."""
+    return file(pid, fid).get("remote") in _running.values()
 
 
 def follow(printer_id: str, st: dict) -> None:

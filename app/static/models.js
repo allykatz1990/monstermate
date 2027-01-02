@@ -1,4 +1,4 @@
-// models.js: a project's STL files, and sending the ones of a plate to Pi Slicer.
+// models.js: a project's STL files, and picking the ones of a plate to slice it again.
 "use strict";
 
 const fileOf = (p, id) => `/api/projects/${p.id}/models/${id}/file`;
@@ -47,7 +47,7 @@ function drawModels(box, p, post) {
     $(".batch", card).onclick = (e) => { e.preventDefault(); openBatch(p, batch, box).catch((x) => toast(x.message)); };      // not also the card's own opening and closing
     for (const m of mine) {
       const line = document.createElement("div"); line.className = "line plain";
-      line.innerHTML = `<div><div class="file" title="${esc(m.name)}">${esc(m.title)}</div><div class="dim">${big(m.size)}, ${m.on.length ? `on ${m.on.map((f) => esc(plates.get(f))).join("; ")}` : "not on any plate here"}</div></div>
+      line.innerHTML = `<div><div class="file" title="${esc(m.name)}">${esc(m.title)}</div><div class="dim">${big(m.size)}, ${dated(m)}</div><div class="dim">${m.on.length ? `On ${m.on.map((f) => esc(plates.get(f))).join("; ")}` : "Not on any plate here"}</div></div>
         <div class="btns"><button class="b small go">Slice</button><a class="b small" href="${fileOf(p, m.id)}" download>Download</a><button class="b small link">Delete</button></div>`;
       $(".go", line).onclick = async (e) => {
         e.target.disabled = true;
@@ -80,11 +80,11 @@ function sliceBox(p, f, box) {
         <optgroup label="Other STL files">${p.models.filter((m) => !part.stls.includes(m.id)).map(file).join("")}</optgroup></select></label>
       <label>As is<input type="number" inputmode="numeric" min="0" max="50" data-k="as_is" value="${part.stls.length ? part.count : 0}"></label>
       <label>Mirrored<input type="number" inputmode="numeric" min="0" max="50" data-k="mirrored" value="0"></label><div class="why"></div></div>`).join("")}
-    <div class="btns"><button class="b main open">Open in Pi Slicer</button><button class="b no">Close</button></div>
-    <div class="dim end" style="margin-top:10px">Pi Slicer opens in a new tab with these parts. There you pick the filament and settings, and it lays the parts out anew.</div>`;
+    <div class="btns"><button class="b main next">Choose the settings</button><button class="b no">Close</button></div>
+    <div class="dim end" style="margin-top:10px">Next you check the settings, and the new file takes this plate's place. Or <button class="b small link open">open these parts in Pi Slicer</button></div>`;
   const rows = [...box.querySelectorAll(".part")], state = $(".state", box);
   const say = (row, text, kind = "") => { $(".why", row).innerHTML = text ? `<div class="note ${kind}">${esc(text)}</div>` : ""; };
-  const check = () => { $(".open", box).disabled = !rows.some((r) => $("select", r).value && [...r.querySelectorAll("input")].some((i) => +i.value > 0)); };
+  const check = () => { $(".next", box).disabled = $(".open", box).disabled = !rows.some((r) => $("select", r).value && [...r.querySelectorAll("input")].some((i) => +i.value > 0)); };
   rows.forEach((row, i) => {
     const part = f.parts[i], pick = $("select", row); pick.value = part.stls[0] || "";
     if (!part.stls.length) say(row, `No STL file here is called ${part.name}. Add it, pick another one, or leave this part out.`);
@@ -97,8 +97,14 @@ function sliceBox(p, f, box) {
   });
   check();
   $(".no", box).onclick = close;
+  const chosen = () => rows.map((r) => ({ id: $("select", r).value, as_is: +$("[data-k=as_is]", r).value, mirrored: +$("[data-k=mirrored]", r).value })).filter((x) => x.id);
+  $(".next", box).onclick = async (e) => {
+    e.target.disabled = true;
+    try { await openBatch(p, "", $("#projects"), { plate: f, parts: chosen().filter((x) => x.as_is + x.mirrored > 0) }); if (!box.isConnected && worker) worker.terminate(); } catch (x) { toast(x.message); }
+    e.target.disabled = false;
+  };
   $(".open", box).onclick = async (e) => {
-    const parts = rows.map((r) => ({ id: $("select", r).value, as_is: +$("[data-k=as_is]", r).value, mirrored: +$("[data-k=mirrored]", r).value })).filter((x) => x.id);
+    const parts = chosen();
     e.target.disabled = true;
     try {
       const r = await toPiSlicer(p, f.title, parts);

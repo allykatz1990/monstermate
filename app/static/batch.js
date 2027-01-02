@@ -6,28 +6,40 @@
 
 const LEFT_OUT = { dont: "The guide says not to print this one", optional: "Optional in the guide", spare: "On none of the plates this came with" };
 
-async function openBatch(p, folder, box) {
-  const [b, all] = await Promise.all([api(`/api/projects/${p.id}/batch?folder=${encodeURIComponent(folder)}`), api("/api/slicer/profiles")]);
+// again: {plate, parts: [{id, as_is, mirrored}]} slices that one plate again, and the new file takes its place.
+async function openBatch(p, folder, box, again = null) {
+  const f0 = again && again.plate, many = new Map();             // two parts on a plate may have picked the same STL file
+  if (again) for (const x of again.parts) { const was = many.get(x.id) || [0, 0]; many.set(x.id, [was[0] + x.as_is, was[1] + x.mirrored]); }
+  const [b, all] = await Promise.all([api(`/api/projects/${p.id}/batch?${new URLSearchParams(again ? { plate: f0.id, parts: [...many.keys()].join() } : { folder })}`), api("/api/slicer/profiles")]);
+  if (b.printing) return toast("This plate is printing right now. Slice it again when it's done.");
   if (!all.machine.length) return toast("Add a printer profile in Pi Slicer first");
   if (!all.machine.some((m) => m.bed)) return toast("Pi Slicer needs its 0.5.0 update first, to slice a plate that is laid out here");
-  const el = document.createElement("div"); el.className = "sendbox batchbox";        // .sendbox: the refresh leaves the page alone
+  const el = document.createElement("div"); el.className = `sendbox batchbox${again ? " again" : ""}`;        // .sendbox: the refresh leaves the page alone
   const label = (m) => m.label + (m.bed ? `, bed ${m.bed.join(" x ")} mm` : "");
   const option = (v, text, on) => `<option value="${esc(v)}" ${on ? "selected" : ""}>${esc(text)}</option>`;
   const read = b.files.filter((f) => f.guide), kinds = [...new Set([...all.filament.map((f) => f.material), ...read.map((f) => f.guide.values.material)].filter(Boolean))].sort();
   const mirrors = b.also.includes("mirrored parts"), rest = b.also.filter((x) => x !== "mirrored parts").join(" and ");
-  const also = [mirrors && "Some of these parts are needed mirrored, so check the Mirrored boxes.", rest && `The guide also talks about ${rest}. That comes from the print profile.`].filter(Boolean);
-  el.innerHTML = `<div class="card"><div class="row"><h2>${folder ? `Slice ${esc(folder)}` : "Slice a batch"}</h2><button class="b small link no">Back</button></div>
-      <div class="dim" style="margin-top:8px">${b.files.length} STL file${b.files.length === 1 ? "" : "s"}. ${b.sliced ? "The copies are the ones on the plates of this batch. " : ""}${b.docs.length ? `Read from <b>${b.docs.map(esc).join(", ")}</b>. Boxes with a dashed edge weren't in there, so look at those first. An empty box leaves it to the profile.` : b.sliced ? "Boxes with a dashed edge are a guess, so look at those first." : p.plan ? "The copies are the ones on the plates this project came with." : "No guide here says anything about them. Add an .md file with a table, or fill it in yourself."}</div>${b.docs.length || b.sliced || p.plan ? also.map((t) => `<div class="note">${t}</div>`).join("") : ""}
-      <label>Printer<select class="machine">${all.machine.map((m) => option(m.name, label(m), m.name === (all.machine.some((x) => x.name === all.picks.last) ? all.picks.last : all.defaults.machine))).join("")}</select></label>
-      <div class="mats"></div>
+  if (again) for (const f of b.files) {          // how many was checked on the step before, and the material is the one on the plate
+    const g = f.guide || (f.guide = { values: {}, from: {}, lies: "", note: "", skip: "" }), [count, mirrored] = many.get(f.id);
+    Object.assign(g.values, { count, mirrored }, f0.material ? { material: f0.material } : {}); g.skip = ""; g.first = false;
+  }
+  // The printer to begin with: the one of last time. A print profile can belong to another printer here than it did in
+  // the slicer on your computer, so for one plate the printer that last time's profiles go with comes first.
+  const was = b.was || {}, have = (kind) => all[kind].find((x) => x.name === was[kind]), fitting = (m) => ["process", "filament"].filter((k) => have(k) && (have(k).machines || []).includes(m.name)).length;
+  const begin = (again && all.machine.filter((m) => m.bed && fitting(m)).sort((x, y) => fitting(y) - fitting(x) || (y.name === was.machine) - (x.name === was.machine))[0] || all.machine.find((m) => m.name === all.picks.last) || { name: all.defaults.machine }).name;
+  const also = again ? [] : [mirrors && "Some of these parts are needed mirrored, so check the Mirrored boxes.", rest && `The guide also talks about ${rest}. That comes from the print profile.`].filter(Boolean);
+  el.innerHTML = `<div class="card"><div class="row"><h2>${again ? `Slice ${esc(f0.title)} again` : folder ? `Slice ${esc(folder)}` : "Slice a batch"}</h2><button class="b small link no">Back</button></div>
+      <div class="dim" style="margin-top:8px">${b.files.length} STL file${b.files.length === 1 ? "" : "s"}. ${again ? "The settings start out like last time. An empty box leaves it to the print profile." : `${b.sliced ? "The copies are the ones on the plates of this batch. " : ""}${b.docs.length ? `Read from <b>${b.docs.map(esc).join(", ")}</b>. Boxes with a dashed edge weren't in there, so look at those first. An empty box leaves it to the profile.` : b.sliced ? "Boxes with a dashed edge are a guess, so look at those first." : p.plan ? "The copies are the ones on the plates this project came with." : "No guide here says anything about them. Add an .md file with a table, or fill it in yourself."}`}</div>${b.docs.length || b.sliced || p.plan ? also.map((t) => `<div class="note">${t}</div>`).join("") : ""}
+      <label>Printer<select class="machine">${all.machine.map((m) => option(m.name, label(m), m.name === begin)).join("")}</select></label>
+      <div class="mats"></div>${again && (was.process || was.filament) ? `<div class="dim" style="margin-top:10px">Last time it was sliced with ${[was.filament, was.process].filter(Boolean).map((x) => `<b>${esc(x)}</b>`).join(" and ")}${have("filament") && have("process") ? "" : ", which Pi Slicer doesn't have under that name"}.</div>` : ""}
       <div class="btns"><button class="b small add">Add a profile</button></div><div class="news"></div></div>
     <div class="card"><h2 class="plates"></h2><label class="tick"><input type="checkbox" class="few" checked><span>Use as few plates as possible</span></label>
       <div class="dim" style="margin-top:4px">A part may be turned on the plate to fit, but it always lies on the side it was made to lie on. Untick a part in the list to give it a plate of its own.</div><div class="beds"></div></div>
     <div class="card"><div class="row"><h2 class="sum"></h2></div><div class="takes"></div></div>
     <div class="card out"><h2>Left out</h2><div class="dim" style="margin-top:6px">Tick one to slice it after all.</div><div class="leaves"></div></div>
-    <div class="card"><label style="margin-top:0">Put the plates in the folder<input type="text" class="stage" maxlength="80" value="${esc(folder || `Batch ${new Date().toLocaleDateString("en-US", { month: "short", day: "numeric" })}`)}"></label><div class="twice"></div><div class="btns"><button class="b main go"></button></div><div class="dim why" style="margin-top:10px"></div></div>`;
+    <div class="card">${again ? `<div class="dim">The new file takes this plate's place when it's done. Until then the old one stays, so a slice that fails costs you nothing.</div>${f0.printed ? `<div class="note">This plate is marked as printed. The new file starts without that mark.</div>` : ""}` : ""}<label class="to" style="margin-top:0">Put the plates in the folder<input type="text" class="stage" maxlength="80" value="${esc(folder || `Batch ${new Date().toLocaleDateString("en-US", { month: "short", day: "numeric" })}`)}"></label><div class="twice"></div><div class="btns"><button class="b main go"></button></div><div class="dim why" style="margin-top:10px"></div></div>`;
 
-  const gap = (v) => v === undefined ? " class=\"gap\"" : "";               // the guide said nothing about this one
+  const gap = (v) => v === undefined && !again ? " class=\"gap\"" : "";               // the guide said nothing about this one
   const num = (k, name, v, max) => `<label${gap(v)}>${name}<input type="number" inputmode="numeric" data-k="${k}" min="${k === "infill_pct" ? 0 : 1}" max="${max}" value="${v ?? ""}" placeholder="profile"></label>`;
   const rows = b.files.map((f) => {
     const g = f.guide, v = (g || {}).values || {}, row = document.createElement("div"); row.className = "bl"; row.file = f;
@@ -43,7 +55,7 @@ async function openBatch(p, folder, box) {
   const fresh = new Set(p.stages.flatMap((s) => s.items).filter((f) => !f.printed).map((f) => f.id)), waiting = new Set(p.models.filter((m) => m.on.some((f) => fresh.has(f))).map((m) => m.id));
   let laid = {}, now = [];                                                        // the beds as they are drawn, which is what gets sliced
   const on = (r) => r.firstElementChild.checked, get = (r, k) => $(`[data-k=${k}]`, r).value;
-  const machine = () => all.machine.find((m) => m.name === $(".machine", el).value), picked = {};
+  const machine = () => all.machine.find((m) => m.name === $(".machine", el).value), picked = again ? { [`${begin} ${f0.material}`]: { filament: was.filament, process: was.process } } : {};
 
   // The guide's layer height is only shown: the height belongs to the print profile, with its speeds.
   const layers = (k, q) => {
@@ -87,10 +99,10 @@ async function openBatch(p, folder, box) {
       }
       c.setAttribute("role", "img"); c.setAttribute("aria-label", `Plate ${i + 1} from above`);
       card.className = "bed"; card.append(c);
-      card.insertAdjacentHTML("beforeend", `<b>Plate ${i + 1}${b.first ? ", print first" : ""}</b><div class="dim">${many ? `${esc(b.group)}: ` : ""}${seen.map((k, j) => { const n = b.parts.filter((q) => key(q) === k).length; return `${j + 1} ${esc(name[k.split(" ")[0]])}${k.includes(" ") ? " mirrored" : ""}${n > 1 ? ` x${n}` : ""}`; }).join(", ")}</div>`);
+      card.insertAdjacentHTML("beforeend", `<b>${again && beds.length === 1 ? esc(f0.title) : `Plate ${i + 1}`}${b.first ? ", print first" : ""}</b><div class="dim">${many ? `${esc(b.group)}: ` : ""}${seen.map((k, j) => { const n = b.parts.filter((q) => key(q) === k).length; return `${j + 1} ${esc(name[k.split(" ")[0]])}${k.includes(" ") ? " mirrored" : ""}${n > 1 ? ` x${n}` : ""}`; }).join(", ")}</div>`);
       return card;
     }));
-    for (const r of rows) { const at = beds.flatMap((b, i) => (b.parts.some((q) => q.id === r.file.id) ? [i + 1] : [])); $(".tag.on", r).textContent = !on(r) ? "" : out.includes(r.file.id) ? "No room" : at.length ? `Plate ${at.join(", ")}` : ""; }
+    for (const r of rows) { const at = beds.flatMap((b, i) => (b.parts.some((q) => q.id === r.file.id) ? [i + 1] : [])); $(".tag.on", r).textContent = !on(r) ? "" : out.includes(r.file.id) ? "No room" : at.length && !(again && beds.length === 1) ? `Plate ${at.join(", ")}` : ""; }
     return beds.length;
   }
   function check() {
@@ -108,11 +120,15 @@ async function openBatch(p, folder, box) {
     el.querySelectorAll(".mat select").forEach((x) => { if (!x.value) open.add(`${x.closest(".mat").dataset.m}'s ${x.dataset.kind === "process" ? "print" : "filament"} profile`); });
     const plates = lay(), few = $(".few", el), shares = rows.filter(on).map((r) => $(".share", r).checked);
     few.checked = shares.every(Boolean); few.indeterminate = !few.checked && shares.some(Boolean);
-    const again = rows.filter((r) => on(r) && waiting.has(r.file.id)).length;
-    $(".twice", el).innerHTML = again ? `<div class="note">${again === 1 ? "1 of these parts is" : `${again} of these parts are`} on a plate in this project that isn't printed yet. Delete the old plates if the new ones replace them.</div>` : "";
+    const twice = again ? 0 : rows.filter((r) => on(r) && waiting.has(r.file.id)).length;
+    $(".twice", el).innerHTML = twice ? `<div class="note">${twice === 1 ? "1 of these parts is" : `${twice} of these parts are`} on a plate in this project that isn't printed yet. Delete the old plates if the new ones replace them.</div>` : "";
     $(".sum", el).textContent = `${n} file${n === 1 ? "" : "s"} to slice`;
     $(".go", el).textContent = `Slice ${plates} plate${plates === 1 ? "" : "s"}`; $(".go", el).disabled = !n || open.size > 0;
     $(".why", el).textContent = open.size ? `Still to pick: ${[...open].join(", ")}.` : `${all_} part${all_ === 1 ? "" : "s"} on ${plates} plate${plates === 1 ? "" : "s"}, so ${plates} file${plates === 1 ? "" : "s"} to print. Pi Slicer makes them one at a time, and they land in this project's plates. Nothing prints by itself.`;
+    if (again) {                                                          // one plate for one plate
+      $(".go", el).textContent = "Slice and replace this plate"; $(".go", el).disabled = !n || open.size > 0 || plates !== 1;
+      if (!open.size) $(".why", el).textContent = plates > 1 ? "These parts don't fit on one plate like this, so they can't replace one. Take a part out, or go back and open them in Pi Slicer." : "You can close this page while Pi Slicer works. Nothing prints by itself.";
+    }
   }
   el.oninput = (e) => {
     if (e.target.matches(".few")) for (const r of rows) $(".share", r).checked = e.target.checked;
@@ -151,7 +167,7 @@ async function openBatch(p, folder, box) {
     });
     $(".go", el).disabled = true;
     try {
-      await api(`/api/projects/${p.id}/batch`, { machine: machine().name, stage: $(".stage", el).value, plates });
+      await api(`/api/projects/${p.id}/batch`, { machine: machine().name, stage: $(".stage", el).value, plates, again: again ? f0.id : null });
       el.remove(); part = "plates"; remembered("mm-part", part); redraw(); scrollTo(0, 0);
     } catch (e) { toast(e.message); $(".go", el).disabled = false; }
   };
@@ -164,15 +180,15 @@ async function openBatch(p, folder, box) {
 function batchCard(p, post) {
   const b = p.batch, el = document.createElement("div"), count = (...s) => b.plates.filter((x) => s.includes(x.status)).length, done = count("done"), bad = count("failed"), stopped = count("stopped"); el.className = "card";
   const words = { waiting: ["Waiting", ""], sending: ["Sending", "warn"], slicing: ["Slicing", "warn"], done: ["Done", "go"], failed: ["Failed", "bad"], stopped: ["Stopped", ""] };
-  el.innerHTML = `<div class="row"><h2>${b.busy ? "Slicing a batch" : bad ? "The batch has problems" : stopped ? "The batch was stopped" : "The batch is done"}</h2>${tag([`${done} of ${b.plates.length}`, done === b.plates.length ? "go" : ""])}</div>
-    ${b.busy ? bar(done / b.plates.length) : ""}<div class="dim" style="margin-top:8px">The plates go in the folder ${esc(b.stage)}. ${b.busy ? "You can close this page." : "Nothing was printed: send a plate when you're ready."}</div>${b.trouble ? `<div class="note">${esc(b.trouble)}</div>` : ""}`;
+  el.innerHTML = `<div class="row"><h2>${b.again ? (b.busy ? "Slicing a plate again" : bad ? "The plate couldn't be sliced" : stopped ? "The slicing was stopped" : "The plate is replaced") : b.busy ? "Slicing a batch" : bad ? "The batch has problems" : stopped ? "The batch was stopped" : "The batch is done"}</h2>${tag([`${done} of ${b.plates.length}`, done === b.plates.length ? "go" : ""])}</div>
+    ${b.busy ? bar(done / b.plates.length) : ""}<div class="dim" style="margin-top:8px">${!b.again ? `The plates go in the folder ${esc(b.stage)}.` : done ? "The new file is in this plate's place." : "The old file stays until the new one is done."} ${b.busy ? "You can close this page." : "Nothing was printed: send a plate when you're ready."}</div>${b.trouble ? `<div class="note">${esc(b.trouble)}</div>` : ""}`;
   for (const x of b.plates) {
     const line = document.createElement("div"); line.className = "line plain";
     line.innerHTML = `<div><div class="file">${esc(x.title)}</div><div class="dim">${x.status === "done" ? `${time(x.seconds)}, ${Math.round(x.grams)} g` : `${x.parts} part${x.parts === 1 ? "" : "s"}`}</div>${x.error ? `<div class="note bad">${esc(x.error)}</div>` : ""}</div>${tag(words[x.status])}`;
     el.append(line);
   }
   const btns = document.createElement("div"); btns.className = "btns";
-  btns.innerHTML = `${count("waiting") ? `<button class="b small" data-w="stop">Stop after this plate</button>` : ""}${!b.busy && bad + stopped ? `<button class="b small main" data-w="again">Slice the other ${bad + stopped}</button>` : ""}${b.busy ? "" : `<button class="b small link" data-w="hide">Hide this list</button>`}`;
+  btns.innerHTML = `${count("waiting") ? `<button class="b small" data-w="stop">Stop after this plate</button>` : ""}${!b.busy && bad + stopped ? `<button class="b small main" data-w="again">${b.again ? "Try it again" : `Slice the other ${bad + stopped}`}</button>` : ""}${b.busy ? "" : `<button class="b small link" data-w="hide">Hide this list</button>`}`;
   btns.querySelectorAll("button").forEach((x) => { x.onclick = () => post(`batch/${x.dataset.w}`); });
   el.append(btns);
   return el;

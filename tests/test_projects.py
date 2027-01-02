@@ -153,7 +153,7 @@ def test_a_folder_from_the_browser(send_rig):
     plan = send_rig.app.post(f"/api/projects/{pid}/plan", json=[{"path": k, "size": len(v)} for k, v in sent.items()]).json()
     assert plan[0] == {"path": "batch five/1229-2053-lid_1_plate(02)_PETG_0.2_11h51m7s.gcode", "skip": False} and plan[-1] == {"path": None, "skip": True}
     for data, p in list(zip(sent.values(), plan))[:3]:
-        assert send_rig.app.put(f"/api/projects/{pid}/file", params={"path": p["path"]}, content=data).json() == {"added": True}
+        assert send_rig.app.put(f"/api/projects/{pid}/file", params={"path": p["path"]}, content=data).json() == {"added": True, "what": "new"}
     again = send_rig.app.post(f"/api/projects/{pid}/plan", json=[{"path": k, "size": len(v)} for k, v in sent.items()]).json()
     assert [x["skip"] for x in again] == [True] * 3 + [False] * 4 + [True]                 # goes on where it stopped
     assert send_rig.app.put(f"/api/projects/{pid}/file", params={"path": "../x.gcode"}, content=b"x").status_code == 409

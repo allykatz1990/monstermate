@@ -87,6 +87,18 @@ def parts(path: pathlib.Path) -> dict[str, int]:
     return out
 
 
+def profiles(path: pathlib.Path, tool: int = 0) -> dict:
+    """{machine, process, filament}: the names of the slicer profiles it was made with, "" for one it doesn't say."""
+    with open(path, "rb") as f:                  # Orca-family slicers write their settings at the end
+        f.seek(max(0, path.stat().st_size - TAIL))
+        text = f.read().decode("utf-8", "replace").replace("\r\n", "\n")
+    def say(name):                               # noqa: E306
+        m = re.search(rf"^; ?{name} *= *(.+)$", text, re.M)
+        return [x.strip().strip('"') for x in m[1].split(";")] if m else [""]
+    of = say("filament_settings_id")
+    return {"machine": say("printer_settings_id")[0], "process": say("print_settings_id")[0], "filament": of[tool if tool < len(of) else 0]}
+
+
 def read(path: pathlib.Path, tools: set[int] = frozenset()) -> tuple[dict, bytes | None]:
     """({seconds, grams, layers, machine, material, tool, color, filaments}, picture)"""
     size = path.stat().st_size
